@@ -17,7 +17,7 @@
   "dependencies": {
     "@lucide/vue": "^1.77.0",
     "@tailwindcss/vite": "^4.3.5",
-    "chart.js": "^4.6.1",
+    "chart.js": "^4.6.2",
     "qrcode": "^1.5.4",
     "radix-vue": "^1.9.17",
     "tailwindcss": "^4.3.5",
