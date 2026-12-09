@@ -147,7 +147,11 @@ public static class StockMarketRiskCalculator
         return returns;
     }
 
-    /// <summary>依目前持股、還原價格與同步狀態建立市場風險報表。</summary>
+    /// <summary>
+    /// 依目前持股、還原價格與同步狀態建立市場風險報表。
+    /// 出清後 Ledger 會保留股數為零的 Stock 列，計算前先剔除，避免被當成資料異常列入排除清單、持股數與同步警告；
+    /// 負股數不屬於正常出清，刻意保留以 NonPositiveGrossValue 呈現。
+    /// </summary>
     public static StockMarketRiskReport Calculate(
         IReadOnlyList<Stock> stocks,
         IReadOnlyList<HistoricalAdjustedPrice> prices,
@@ -155,6 +159,7 @@ public static class StockMarketRiskCalculator
         DateOnly calculationDate,
         IReadOnlyList<HistoricalPriceSyncState>? syncStates = null)
     {
+        stocks = stocks.Where(stock => stock.Shares != 0m).ToList();
         int minimumObservations;
         try
         {
