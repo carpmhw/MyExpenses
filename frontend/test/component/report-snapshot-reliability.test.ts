@@ -36,6 +36,7 @@ const snapshot: SnapshotBatch = {
   totalStockCost: 180,
   bankDetails: [],
   stockDetails: [],
+  isMonthEnd: false,
 }
 
 const reportDefaults = {

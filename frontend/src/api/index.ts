@@ -15,6 +15,7 @@ import type {
   SystemTimeZoneSettings, InstallmentCommandResponse, InstallmentPurchaseRequest, InstallmentPurchaseResponse,
   StandaloneInstallmentRequest, UpdateInstallmentScheduleRequest,
   ScheduleExecutionHistoryResponse, ScheduleExecutionQuery, ScheduleOverviewItem,
+  PeriodSummaryDetail, PeriodSummaryListResponse, PeriodSummaryUnreadResponse,
 } from '../types'
 import {
   ApiError,
@@ -626,6 +627,25 @@ export const api = {
         withRequestContext({}, context),
       )
     },
+  },
+  periodSummaries: {
+    // 讀取期間新到舊的總結報告列表。
+    list: (params?: { page?: number; pageSize?: number }, context?: ApiRequestContext) => {
+      const q = new URLSearchParams()
+      if (params?.page) q.set('page', String(params.page))
+      if (params?.pageSize) q.set('pageSize', String(params.pageSize))
+      const query = q.toString()
+      return request<PeriodSummaryListResponse>(`/period-summaries${query ? `?${query}` : ''}`, withRequestContext({}, context))
+    },
+    // 讀取單份定格報告的完整內容。
+    get: (id: number, context?: ApiRequestContext) =>
+      request<PeriodSummaryDetail>(`/period-summaries/${id}`, withRequestContext({}, context)),
+    // 讀取未讀數量與最新未讀摘要，供 Dashboard 卡片與側邊欄紅點使用。
+    unread: (context?: ApiRequestContext) =>
+      request<PeriodSummaryUnreadResponse>('/period-summaries/unread', withRequestContext({}, context)),
+    // 標記已讀；重複呼叫由後端保留第一次時間，可安全重送。
+    markRead: (id: number, context?: ApiRequestContext) =>
+      request<void>(`/period-summaries/${id}/read`, withRequestContext({ method: 'POST' }, context)),
   },
   exchangeRates: {
     get: (context?: ApiRequestContext) => request<ExchangeRateResponse>('/exchange-rates', withRequestContext({}, context)),

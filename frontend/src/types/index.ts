@@ -786,6 +786,8 @@ export interface SnapshotBatch {
   stockDetails: StockDetail[]
   exchangeRateUpdatedAt: string | null
   exchangeRateIsStale: boolean
+  /** 是否被總結報告引用為月結快照。 */
+  isMonthEnd: boolean
 }
 
 export interface AutoSnapshotConfig {
@@ -798,7 +800,7 @@ export interface AutoSnapshotConfig {
   lastRunAt: string | null
 }
 
-export type ScheduledJobKey = 'AutomaticSnapshot' | 'StockPriceUpdate' | 'HistoricalMarketDataSync'
+export type ScheduledJobKey = 'AutomaticSnapshot' | 'StockPriceUpdate' | 'HistoricalMarketDataSync' | 'PeriodSummary'
 export type ScheduledJobExecutionStatus = 'Running' | 'Succeeded' | 'PartiallySucceeded' | 'Failed' | 'Canceled' | 'Interrupted'
 
 export interface ScheduledJobExecutionSummary {
@@ -983,4 +985,108 @@ export interface ExchangeRateResponse {
   updatedAt: string
   isStale: boolean
   warning?: string
+}
+
+// 期間總結報告；金額皆為 TWD，取不到的值為 null 而非 0。
+export type PeriodSummaryPeriodType = 'Month' | 'Year'
+export type PeriodSummaryUnavailableReason =
+  | 'MissingStartSnapshot'
+  | 'MissingEndSnapshot'
+  | 'IncompatibleNetWorthBasis'
+
+export interface PeriodSummaryIncomeExpense {
+  income: number
+  expense: number
+  balance: number
+}
+
+export interface PeriodSummaryCategory {
+  categoryId: number
+  name: string
+  amount: number
+  percentage: number
+  previousMonthAmount: number | null
+}
+
+export interface PeriodSummaryCardAmount {
+  cardId: number | null
+  bankName: string | null
+  lastFourDigits: string | null
+  amount: number
+}
+
+export interface PeriodSummarySnapshotValue {
+  snapshotId: number
+  snapshotDate: string
+  netWorth: number
+  netWorthBasis: 'AssetsOnly' | 'AssetsMinusLiabilities'
+  bankBalance: number
+  stockValue: number
+}
+
+export interface PeriodSummaryNetWorthPoint {
+  snapshot: PeriodSummarySnapshotValue | null
+  unavailableReason: PeriodSummaryUnavailableReason | null
+}
+
+export interface PeriodSummaryContent {
+  schemaVersion: number
+  incomeExpense: PeriodSummaryIncomeExpense
+  differenceFromPreviousMonth: PeriodSummaryIncomeExpense | null
+  topCategories: PeriodSummaryCategory[]
+  creditCard: { total: number; cards: PeriodSummaryCardAmount[] }
+  installments: { due: number; paid: number; unpaid: number; nextMonthDue: number | null }
+  netWorth: {
+    start: PeriodSummaryNetWorthPoint
+    end: PeriodSummaryNetWorthPoint
+    difference: { netWorth: number; bankBalance: number; stockValue: number } | null
+    differenceUnavailableReason: PeriodSummaryUnavailableReason | null
+  }
+  investment: { realizedGainLoss: number; dividendIncome: number }
+  annual: {
+    months: { month: number; income: number; expense: number }[]
+    twr: StockPerformanceMetric
+    xirr: StockPerformanceMetric
+    monthlyReportDifference: { income: number; expense: number } | null
+  } | null
+}
+
+export interface PeriodSummaryPeriod {
+  id: number
+  periodType: PeriodSummaryPeriodType
+  year: number
+  /** 年報為 null。 */
+  month: number | null
+  isBackfilled: boolean
+}
+
+export interface PeriodSummaryListItem extends PeriodSummaryPeriod {
+  generatedAtUtc: string
+  isRead: boolean
+  income: number
+  expense: number
+}
+
+export interface PeriodSummaryListResponse extends PaginatedResponse<PeriodSummaryListItem> {
+  nextScheduledAtUtc: string
+}
+
+export interface PeriodSummaryDetail extends PeriodSummaryPeriod {
+  generatedAtUtc: string
+  readAtUtc: string | null
+  schemaVersion: number
+  content: PeriodSummaryContent
+}
+
+export interface PeriodSummaryUnreadItem extends PeriodSummaryPeriod {
+  income: number
+  expense: number
+  netWorthDifference: number | null
+  netWorthDifferenceUnavailableReason: PeriodSummaryUnavailableReason | null
+  topExpenseCategory: { name: string; amount: number } | null
+}
+
+export interface PeriodSummaryUnreadResponse {
+  unreadCount: number
+  latest: PeriodSummaryUnreadItem | null
 }
