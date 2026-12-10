@@ -4,11 +4,12 @@ using MyExpenses.Api.Services;
 
 namespace MyExpenses.Api.Models;
 
-/// <summary>淨值端點無法取值的原因。</summary>
+/// <summary>淨值端點或差額無法取值的原因。</summary>
 public enum PeriodSummaryUnavailableReason
 {
     MissingStartSnapshot,
     MissingEndSnapshot,
+    IncompatibleNetWorthBasis,
 }
 
 /// <summary>
@@ -70,11 +71,15 @@ public sealed record PeriodSummaryInstallments(
     decimal Unpaid,
     decimal? NextMonthDue);
 
-/// <summary>引用快照當時保存的數值，之後快照被刪除仍可呈現。</summary>
+/// <summary>
+/// 引用快照當時保存的數值，之後快照被刪除仍可呈現。<c>NetWorthBasis</c> 決定
+/// <c>NetWorth</c> 是淨資產或僅資產總額，快照刪除後無法回推，必須一併保存。
+/// </summary>
 public sealed record PeriodSummarySnapshotValue(
     int SnapshotId,
     DateOnly SnapshotDate,
     decimal NetWorth,
+    NetWorthBasis NetWorthBasis,
     decimal BankBalance,
     decimal StockValue);
 
@@ -89,11 +94,15 @@ public sealed record PeriodSummaryNetWorthAmounts(
     decimal BankBalance,
     decimal StockValue);
 
-/// <summary>淨值變化；任一端點不可用時差額為 null。</summary>
+/// <summary>
+/// 淨值變化；任一端點不可用或兩端基準不同時差額為 null。端點缺快照的原因記在端點上，
+/// <c>DifferenceUnavailableReason</c> 用於兩端都有值卻不可比較的情況。
+/// </summary>
 public sealed record PeriodSummaryNetWorth(
     PeriodSummaryNetWorthPoint Start,
     PeriodSummaryNetWorthPoint End,
-    PeriodSummaryNetWorthAmounts? Difference);
+    PeriodSummaryNetWorthAmounts? Difference,
+    PeriodSummaryUnavailableReason? DifferenceUnavailableReason = null);
 
 /// <summary>期間內依股票台帳計算的已實現損益與股息。</summary>
 public sealed record PeriodSummaryInvestment(decimal RealizedGainLoss, decimal DividendIncome);

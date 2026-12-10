@@ -14,7 +14,7 @@ public sealed class PeriodSummaryContentSerializationTests
     public void AnnualContent_RoundTripsWithoutLosingDecimalPrecision()
     {
         var amounts = new PeriodSummaryIncomeExpense(Precise, 0.000001m, 12345.678900m);
-        var snapshot = new PeriodSummarySnapshotValue(7, new DateOnly(2026, 11, 28), Precise, 0.123456m, 12345.555445m);
+        var snapshot = new PeriodSummarySnapshotValue(7, new DateOnly(2026, 11, 28), Precise, NetWorthBasis.AssetsMinusLiabilities, 0.123456m, 12345.555445m);
         var content = new PeriodSummaryContent
         {
             IncomeExpense = amounts,
@@ -49,6 +49,28 @@ public sealed class PeriodSummaryContentSerializationTests
         Assert.Equal(json, JsonSerializer.Serialize(restored, PeriodSummaryContent.JsonOptions));
         Assert.Contains("12345.678901", json);
         Assert.Contains("\"unavailableReason\":\"NoConvergence\"", json);
+    }
+
+    /// <summary>驗證兩端淨資產基準不同時，各自基準與差額不可用原因在快照刪除後仍可由文件得知。</summary>
+    [Fact]
+    public void IncompatibleNetWorthBasis_RoundTripsBothBasesAndReason()
+    {
+        var date = new DateOnly(2026, 11, 30);
+        var netWorth = new PeriodSummaryNetWorth(
+            new PeriodSummaryNetWorthPoint(
+                new PeriodSummarySnapshotValue(1, date.AddMonths(-1), 100m, NetWorthBasis.AssetsOnly, 60m, 40m)),
+            new PeriodSummaryNetWorthPoint(
+                new PeriodSummarySnapshotValue(2, date, 90m, NetWorthBasis.AssetsMinusLiabilities, 70m, 40m)),
+            null,
+            PeriodSummaryUnavailableReason.IncompatibleNetWorthBasis);
+
+        var json = JsonSerializer.Serialize(netWorth, PeriodSummaryContent.JsonOptions);
+        var restored = JsonSerializer.Deserialize<PeriodSummaryNetWorth>(json, PeriodSummaryContent.JsonOptions)!;
+
+        Assert.Equal(netWorth, restored);
+        Assert.Contains("\"netWorthBasis\":\"AssetsOnly\"", json);
+        Assert.Contains("\"netWorthBasis\":\"AssetsMinusLiabilities\"", json);
+        Assert.Contains("\"differenceUnavailableReason\":\"IncompatibleNetWorthBasis\"", json);
     }
 
     /// <summary>驗證缺快照的淨值以 null 加原因保存，不以 0 代替。</summary>
