@@ -1,6 +1,8 @@
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, it } from 'vitest'
+import { effectScope } from 'vue'
+import { useUnreadPeriodSummaries } from '../../src/composables/useUnreadPeriodSummaries'
 import ListPage from '../../src/pages/summaries/index.vue'
 import DetailPage from '../../src/pages/summaries/detail.vue'
 import type { PeriodSummaryContent, PeriodSummaryDetail, PeriodSummaryListItem } from '../../src/types'
@@ -157,6 +159,28 @@ describe('period summary list page', () => {
     expect(rows[2].text()).toContain('NT$ 50,000')
     expect(rows[2].text()).not.toContain('補產生')
     wrapper.unmount()
+  })
+})
+
+describe('period summary list and unread indicator', () => {
+  it('refreshes the shared unread query after the list loads', async () => {
+    let unreadCount = 0
+    createFetchMock(input => String(input).endsWith('/unread')
+      ? jsonResponse({ unreadCount, latest: null })
+      : jsonResponse(listResponse([listItem])))
+    // 模擬側邊欄：列表頁開啟前已取得「沒有未讀」。
+    const scope = effectScope()
+    const sidebar = scope.run(() => useUnreadPeriodSummaries())!
+    await flush()
+    unreadCount = 1
+
+    const { wrapper } = await mountPage('/summaries')
+    await flush()
+    await flush()
+
+    expect(sidebar.unreadCount.value).toBe(1)
+    wrapper.unmount()
+    scope.stop()
   })
 })
 

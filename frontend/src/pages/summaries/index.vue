@@ -8,11 +8,13 @@ import QueryState from '../../components/ui/QueryState.vue'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { usePagination } from '../../composables/usePagination'
 import { useTimeZone } from '../../composables/useTimeZone'
+import { useUnreadPeriodSummaries } from '../../composables/useUnreadPeriodSummaries'
 import { formatMoney } from '../../utils/format'
 import { formatPeriodSummaryTitle } from '../../utils/periodSummary'
 
 const timeZone = useTimeZone()
 const pagination = usePagination(1, 20)
+const { refresh: refreshUnread } = useUnreadPeriodSummaries()
 
 const listQuery = useAsyncQuery<PeriodSummaryListResponse>({
   key: () => ({ resource: 'period-summaries', page: pagination.page.value, pageSize: pagination.pageSize.value }),
@@ -20,6 +22,8 @@ const listQuery = useAsyncQuery<PeriodSummaryListResponse>({
     const result = await api.periodSummaries.list(
       { page: pagination.page.value, pageSize: pagination.pageSize.value }, { signal })
     pagination.total.value = result.total
+    // 列表可能看到頁面長開期間新產生的報告，讓紅點與卡片跟上。
+    void refreshUnread()
     return result
   },
   isEmpty: result => result.total === 0,

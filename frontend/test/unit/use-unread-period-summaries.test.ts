@@ -54,4 +54,24 @@ describe('useUnreadPeriodSummaries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     second.stop()
   })
+
+  it('lets any consumer recover from a failed first load for everyone', async () => {
+    let fail = true
+    createFetchMock(() => fail
+      ? jsonResponse({ detail: '暫時失敗' }, 500)
+      : jsonResponse({ unreadCount: 3, latest: null }))
+    const sidebarScope = effectScope()
+    const cardScope = effectScope()
+    const sidebar = sidebarScope.run(() => useUnreadPeriodSummaries())!
+    const card = cardScope.run(() => useUnreadPeriodSummaries())!
+    await flush()
+    expect(card.status.value).toBe('error')
+
+    fail = false
+    await card.retry()
+
+    expect(sidebar.unreadCount.value).toBe(3)
+    sidebarScope.stop()
+    cardScope.stop()
+  })
 })

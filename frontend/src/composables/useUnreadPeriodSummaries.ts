@@ -43,6 +43,10 @@ export function useUnreadPeriodSummaries() {
 
   return {
     status: current.query.status,
+    // 首次查詢失敗時任一使用端重試，紅點與卡片會一起恢復。
+    retry: current.query.retry,
+    // 讓取得較新資料的頁面（總結報告列表）同步紅點與卡片。
+    refresh: current.query.refresh,
     latest: computed(() => current.query.data.value?.latest ?? null),
     unreadCount: computed(() => current.query.data.value?.unreadCount ?? 0),
     markReadMutation,
