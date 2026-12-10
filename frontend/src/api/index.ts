@@ -616,7 +616,7 @@ export const api = {
       request<AutoSnapshotConfig>('/snapshots/auto-schedule', withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
   },
   schedules: {
-    // 讀取後端計算的三個業務排程總覽。
+    // 讀取後端計算的四個業務排程總覽。
     overview: (context?: ApiRequestContext) =>
       request<ScheduleOverviewItem[]>('/schedules', withRequestContext({}, context)),
     // 讀取依排程、狀態與系統本地日期篩選的 execution 歷史。

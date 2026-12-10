@@ -199,7 +199,7 @@ onUnmounted(() => {
       <div>
         <p class="text-xs font-semibold uppercase tracking-[0.18em] text-accent-primary">Operations / Rhythm</p>
         <h1 class="mt-1 text-2xl font-bold text-text-primary">業務排程</h1>
-        <p class="mt-1 text-sm text-text-secondary">掌握三個業務工作最近一次執行與安全結果摘要。</p>
+        <p class="mt-1 text-sm text-text-secondary">掌握四個業務工作最近一次執行與安全結果摘要。</p>
       </div>
       <Button variant="ghost" :loading="isRefreshing" @click="refreshAll">
         <Icon name="refresh-cw" :size="16" />
@@ -213,7 +213,7 @@ onUnmounted(() => {
       :retry="overviewQuery.retry"
       :last-success-at="overviewQuery.lastSuccessAt.value"
     >
-      <section class="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label="排程總覽">
+      <section class="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2" aria-label="排程總覽">
         <Card v-for="item in overviewItems" :key="item.jobKey" class="flex min-h-[220px] flex-col justify-between">
           <div>
             <div class="flex items-start justify-between gap-3">
@@ -278,6 +278,7 @@ onUnmounted(() => {
               <option value="AutomaticSnapshot">自動財務快照</option>
               <option value="StockPriceUpdate">目前股價更新</option>
               <option value="HistoricalMarketDataSync">歷史行情同步</option>
+              <option value="PeriodSummary">月結報告</option>
             </select>
           </label>
           <label class="text-xs text-text-secondary">
