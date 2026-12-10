@@ -122,6 +122,9 @@ def _default_api_response(route: Route) -> None:
             "summary": {"totalCount": 0, "activeCount": 0, "dueAmount": 0, "duePaymentCount": 0},
         })
         return
+    if path.endswith("/period-summaries/unread"):
+        route_json(route, {"unreadCount": 0, "latest": None})
+        return
     if path.endswith("/reports/dashboard-summary"):
         route_json(route, {
             "totalWithdrawals": 0,
