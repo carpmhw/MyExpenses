@@ -45,7 +45,11 @@ public static class SnapshotEndpoints
         group.MapGet("/{id:int}", async (int id, AppDbContext db) =>
         {
             var snapshot = await db.SnapshotBatches.FindAsync(id);
-            return snapshot is not null ? Results.Ok(snapshot) : Results.NotFound();
+            if (snapshot is null) return Results.NotFound();
+
+            snapshot.IsMonthEnd = await db.PeriodSummaryReports
+                .AnyAsync(report => report.MonthEndSnapshotId == id);
+            return Results.Ok(snapshot);
         });
 
         group.MapDelete("/{id:int}", async (int id, AppDbContext db) =>
@@ -292,6 +296,15 @@ public static class SnapshotEndpoints
             .Skip((p - 1) * ps)
             .Take(ps)
             .ToListAsync();
+
+        // 整頁一次反查報告引用，避免逐筆查詢。
+        var ids = items.Select(s => s.Id).ToList();
+        var monthEndIds = await db.PeriodSummaryReports
+            .Where(report => report.MonthEndSnapshotId != null && ids.Contains(report.MonthEndSnapshotId.Value))
+            .Select(report => report.MonthEndSnapshotId!.Value)
+            .ToListAsync();
+        foreach (var item in items)
+            item.IsMonthEnd = monthEndIds.Contains(item.Id);
 
         return new SnapshotListResponse(items, total, p, ps);
     }

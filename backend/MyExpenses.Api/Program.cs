@@ -312,5 +312,6 @@ app.MapSnapshotEndpoints();
 app.MapExchangeRateEndpoints();
 app.MapSettingsEndpoints();
 app.MapScheduleEndpoints();
+app.MapPeriodSummaryEndpoints();
 
 app.Run();
