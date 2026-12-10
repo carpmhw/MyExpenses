@@ -6,6 +6,7 @@ public enum ScheduledJobKey
     AutomaticSnapshot,
     StockPriceUpdate,
     HistoricalMarketDataSync,
+    PeriodSummary,
 }
 
 /// <summary>描述業務排程 execution 的終態與進行中狀態。</summary>

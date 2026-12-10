@@ -7,6 +7,45 @@ namespace MyExpenses.Api.Tests.Services;
 public sealed class BusinessScheduleCalculatorTests
 {
     /// <summary>驗證固定市場排程使用台灣時間並在 23:00 前保留當日 slot。</summary>
+    [Theory]
+    [InlineData(2026, 2, 28)]
+    [InlineData(2028, 2, 29)]
+    [InlineData(2026, 4, 30)]
+    [InlineData(2026, 12, 31)]
+    public void PeriodSummarySlot_IsLastDayAt2350InSystemTimeZone(int year, int month, int day)
+    {
+        var slot = BusinessScheduleCalculator.CalculatePeriodSummarySlotUtc(
+            year, month, TimeZoneInfo.FindSystemTimeZoneById("Asia/Taipei"));
+
+        Assert.Equal(new DateTime(year, month, day, 15, 50, 0, DateTimeKind.Utc), slot);
+        Assert.Equal(DateTimeKind.Utc, slot.Kind);
+    }
+
+    [Theory]
+    [InlineData("UTC", "2026-11-30T23:50:00Z")]
+    [InlineData("America/New_York", "2026-12-01T04:50:00Z")]
+    public void PeriodSummarySlot_FollowsTimeZoneChange(string timeZoneId, string expectedUtc)
+    {
+        var slot = BusinessScheduleCalculator.CalculatePeriodSummarySlotUtc(
+            2026, 11, TimeZoneInfo.FindSystemTimeZoneById(timeZoneId));
+
+        Assert.Equal(DateTimeOffset.Parse(expectedUtc).UtcDateTime, slot);
+    }
+
+    [Theory]
+    [InlineData("Asia/Taipei", "2026-11-01T00:00:00Z", "2026-11-30T15:50:00Z")]
+    [InlineData("Asia/Taipei", "2026-11-30T15:50:00Z", "2026-12-31T15:50:00Z")]
+    [InlineData("Asia/Taipei", "2026-12-31T16:00:00Z", "2027-01-31T15:50:00Z")]
+    [InlineData("UTC", "2026-11-30T15:50:00Z", "2026-11-30T23:50:00Z")]
+    public void PeriodSummaryNextRun_IsNextFutureMonthEnd(string timeZoneId, string nowUtc, string expectedUtc)
+    {
+        var next = BusinessScheduleCalculator.CalculatePeriodSummaryNextRunUtc(
+            DateTimeOffset.Parse(nowUtc).UtcDateTime,
+            TimeZoneInfo.FindSystemTimeZoneById(timeZoneId));
+
+        Assert.Equal(DateTimeOffset.Parse(expectedUtc).UtcDateTime, next);
+    }
+
     [Fact]
     public void CalculateFixedNextRunUtc_UsesTaiwanCutoff()
     {
