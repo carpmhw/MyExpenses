@@ -148,12 +148,13 @@ public sealed class PeriodSummaryBackgroundService : BackgroundService
 
         var runner = scope.ServiceProvider.GetRequiredService<ScheduledJobRunner>();
         var workflow = scope.ServiceProvider.GetRequiredService<PeriodSummaryWorkflow>();
+        var periodAttempts = new Dictionary<PeriodSummaryPeriod, PeriodSummaryGenerationAttempt>();
         await runner.RunAsync(
             ScheduledJobKey.PeriodSummary,
             scheduledForUtc,
             _timeZoneService.TimeZoneId,
             DateOnly.FromDateTime(_timeZoneService.ConvertUtcToLocal(scheduledForUtc)),
-            (_, token) => workflow.RunPeriodsAsync(pending, token),
+            (_, token) => workflow.RunPeriodsAsync(pending, periodAttempts, token),
             cancellationToken);
         _startupCheckPending = false;
 

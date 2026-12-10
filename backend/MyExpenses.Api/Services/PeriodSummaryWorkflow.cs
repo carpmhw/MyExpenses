@@ -63,12 +63,14 @@ public sealed class PeriodSummaryWorkflow
         => GenerateAsync(year, null, cancellationToken);
 
     /// <summary>
-    /// 依序產生多個期間，各自成敗並各寫一筆嘗試紀錄，任一失敗不阻擋後續期間。
+    /// 依序產生多個期間，各自成敗並記錄嘗試，任一失敗不阻擋後續期間。
     /// 呼叫端傳入的清單會原地移除已成功與永久失敗的期間，使 runner 在同一 execution 內重試時
-    /// 只重做暫時性失敗者，永久失敗不會被重複計入連續失敗次數。
+    /// 只重做暫時性失敗者。<paramref name="attempts"/> 同樣由呼叫端跨重試持有：每期間每個 execution
+    /// 只保留一筆紀錄，runner 內部重試不得讓連續失敗次數提早跳級；仍在每次嘗試後保存，中途當機不遺失。
     /// </summary>
     public async Task<ScheduledJobWorkflowResult> RunPeriodsAsync(
         List<PeriodSummaryPeriod> pending,
+        Dictionary<PeriodSummaryPeriod, PeriodSummaryGenerationAttempt> attempts,
         CancellationToken cancellationToken = default)
     {
         var targets = pending.ToList();
@@ -110,14 +112,21 @@ public sealed class PeriodSummaryWorkflow
                 retryable |= isRetryable;
             }
 
-            _db.PeriodSummaryGenerationAttempts.Add(new PeriodSummaryGenerationAttempt
+            if (!attempts.TryGetValue(period, out var attempt))
             {
-                PeriodType = period.PeriodType,
-                Year = period.Year,
-                Month = period.Month,
-                AttemptedAtUtc = DateTime.SpecifyKind(_timeProvider.GetUtcNow().UtcDateTime, DateTimeKind.Utc),
-                ResultCode = resultCode,
-            });
+                attempt = new PeriodSummaryGenerationAttempt
+                {
+                    PeriodType = period.PeriodType,
+                    Year = period.Year,
+                    Month = period.Month,
+                };
+                attempts.Add(period, attempt);
+            }
+
+            attempt.AttemptedAtUtc = DateTime.SpecifyKind(_timeProvider.GetUtcNow().UtcDateTime, DateTimeKind.Utc);
+            attempt.ResultCode = resultCode;
+            // Id 為 0 時新增、否則更新；即使先前的 ChangeTracker.Clear() 已解除追蹤亦同。
+            _db.PeriodSummaryGenerationAttempts.Update(attempt);
             await _db.SaveChangesAsync(cancellationToken);
             if (!isRetryable)
                 pending.Remove(period);

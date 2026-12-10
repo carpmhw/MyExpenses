@@ -211,7 +211,7 @@ public sealed class PeriodSummaryBackgroundServiceTests
     }
 
     [Fact]
-    public async Task Check_RunnerRetry_RecordsOneAttemptPerRetriedPeriodOnly()
+    public async Task Check_RunnerRetry_KeepsOneAttemptRowPerPeriod()
     {
         // 12/31 時窗內：11 月永久失敗、12 月第一次匯率暫時失敗、年報成功。
         await using var test = await TestContext.CreateAsync(Utc(2026, 12, 31, 15, 50), 2026, 11);
@@ -229,9 +229,30 @@ public sealed class PeriodSummaryBackgroundServiceTests
             .OrderBy(item => item.Id)
             .Select(item => $"{item.Month ?? 0}:{item.ResultCode}")
             .ToListAsync();
-        Assert.Equal(
-            ["11:PeriodSummaryFailure", "12:ExchangeRateUnavailable", "0:Completed", "12:Completed"],
-            attempts);
+        // 12 月重試沿用原列，只更新結果。
+        Assert.Equal(["11:PeriodSummaryFailure", "12:Completed", "0:Completed"], attempts);
+    }
+
+    [Fact]
+    public async Task Check_TransientFailureThroughAllRunnerAttempts_CountsAsOneFailure()
+    {
+        await using var test = await TestContext.CreateAsync(NovemberSlot, 2026, 11);
+        await test.AddForeignAccountAsync();
+        test.Rates.Failures = int.MaxValue;
+
+        await test.CheckAsync();
+
+        Assert.Equal(3, Assert.Single(await test.ExecutionsAsync()).AttemptCount);
+        var attempt = await test.Db.PeriodSummaryGenerationAttempts.AsNoTracking().SingleAsync();
+        Assert.Equal("ExchangeRateUnavailable", attempt.ResultCode);
+
+        test.Clock.UtcNow = NovemberSlot.AddHours(1).AddSeconds(-1);
+        await test.CheckAsync();
+        Assert.Empty(await test.ReportKeysAsync());
+        // 跨過午夜後補產生不建立快照，因此不再需要匯率。
+        test.Clock.UtcNow = NovemberSlot.AddHours(1);
+        await test.CheckAsync();
+        Assert.Single(await test.ReportKeysAsync());
     }
 
     [Fact]

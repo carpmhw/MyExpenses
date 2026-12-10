@@ -192,7 +192,7 @@ public sealed class PeriodSummaryWorkflowTests
     {
         await using var test = await TestContext.CreateAsync(NovemberSlot);
 
-        var result = await test.Workflow.RunPeriodsAsync([new(2026, 11)]);
+        var result = await test.Workflow.RunPeriodsAsync([new(2026, 11)], new());
 
         Assert.Equal(ScheduledJobWorkflowOutcome.Succeeded, result.Outcome);
         Assert.Equal(["month-2026-11"], result.TargetKeys);
@@ -206,7 +206,7 @@ public sealed class PeriodSummaryWorkflowTests
         for (var month = 1; month <= 11; month++)
             await test.AddMonthlyReportAsync(2026, month, 100m);
 
-        var result = await test.Workflow.RunPeriodsAsync([new(2026, 12), new(2026, null)]);
+        var result = await test.Workflow.RunPeriodsAsync([new(2026, 12), new(2026, null)], new());
 
         Assert.Equal(ScheduledJobWorkflowOutcome.Succeeded, result.Outcome);
         Assert.Equal(["month-2026-12", "year-2026"], result.SucceededTargetKeys);
@@ -287,7 +287,7 @@ public sealed class PeriodSummaryWorkflowTests
         test.Rates.Failures = int.MaxValue;
         test.Rates.IsRetryable = isRetryable;
 
-        var result = await test.Workflow.RunPeriodsAsync([new(2026, 11)]);
+        var result = await test.Workflow.RunPeriodsAsync([new(2026, 11)], new());
 
         Assert.Equal(ScheduledJobWorkflowOutcome.Failed, result.Outcome);
         Assert.Equal(expected, result.Retryability);
@@ -427,6 +427,7 @@ public sealed class PeriodSummaryWorkflowTests
             params PeriodSummaryPeriod[] periods)
         {
             var pending = periods.ToList();
+            var attempts = new Dictionary<PeriodSummaryPeriod, PeriodSummaryGenerationAttempt>();
             return new ScheduledJobRunner(
                     new ScheduledJobExecutionRepository(Db),
                     NullLogger<ScheduledJobRunner>.Instance,
@@ -437,7 +438,7 @@ public sealed class PeriodSummaryWorkflowTests
                     Clock.UtcNow,
                     "Asia/Taipei",
                     localDate,
-                    (_, token) => Workflow.RunPeriodsAsync(pending, token));
+                    (_, token) => Workflow.RunPeriodsAsync(pending, attempts, token));
         }
 
         /// <summary>讀取唯一一份報告。</summary>
