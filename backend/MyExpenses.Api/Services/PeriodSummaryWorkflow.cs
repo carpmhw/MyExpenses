@@ -233,6 +233,8 @@ public sealed class PeriodSummaryWorkflow
         DateOnly periodEnd,
         CancellationToken cancellationToken)
     {
+        // 已知限制：StockPriceUpdate 的排程日期是台灣時區，這裡卻以系統時區的月底日期比對。
+        // 系統時區非台灣時，可能多建一張快照，或週末判斷與台股交易日不一致。
         var isWeekend = periodEnd.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
         var stockUpdatedAtUtc = isWeekend
             ? null

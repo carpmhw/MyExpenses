@@ -118,9 +118,12 @@ def test_unread_summary_card_opens_report_and_clears_dot(mocked_page: Page) -> N
     expect(dot).to_have_count(0)
 
     mocked_page.get_by_role("link", name="← 返回總結報告").click()
+    expect(mocked_page).to_have_url(re.compile(r"/summaries$"))
     expect(mocked_page.get_by_text("2026 年 11 月月報")).to_be_visible()
     expect(mocked_page.get_by_text("未讀", exact=True)).to_have_count(0)
-    mocked_page.goto("/")
+    # 未讀資料回來前卡片與紅點本來就不存在，須等回應後的否定斷言才有意義。
+    with mocked_page.expect_response(lambda response: urlparse(response.url).path == "/api/period-summaries/unread"):
+        mocked_page.goto("/")
     expect(mocked_page.get_by_role("heading", name="財務總覽")).to_be_visible()
     expect(card).to_have_count(0)
     expect(dot).to_have_count(0)

@@ -276,7 +276,7 @@ public static class SnapshotEndpoints
         return snapshot;
     }
 
-    /// <summary>Returns paginated snapshot history filtered by an optional inclusive date range.</summary>
+    /// <summary>回傳分頁快照歷史，可用含首尾的日期區間篩選；另反查總結報告以標示 <c>IsMonthEnd</c>。</summary>
     public static async Task<SnapshotListResponse> ListSnapshotsAsync(
         int? page,
         int? pageSize,

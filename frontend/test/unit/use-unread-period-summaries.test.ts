@@ -3,6 +3,7 @@ import { effectScope } from 'vue'
 import { useUnreadPeriodSummaries } from '../../src/composables/useUnreadPeriodSummaries'
 import { createFetchMock, jsonResponse } from '../support/deferred'
 
+/** 讓出一個 macrotask，使 mock 回應與後續的畫面更新完成後再斷言。 */
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 // 模擬後端：標記已讀後未讀數量遞減。

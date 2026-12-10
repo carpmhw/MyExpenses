@@ -57,8 +57,11 @@ public sealed class PeriodSummaryEndpointsTests
         await using var app = await CreateAppAsync();
         await app.SeedAsync(Report(2026, 11));
 
-        var denied = await app.CreateTokenClient(ApiTokenScopes.TransactionsRead).Result.GetAsync(url);
-        var allowed = await app.CreateTokenClient(ApiTokenScopes.ReportsRead).Result.GetAsync(url);
+        var deniedClient = await app.CreateTokenClient(ApiTokenScopes.TransactionsRead);
+        var allowedClient = await app.CreateTokenClient(ApiTokenScopes.ReportsRead);
+
+        var denied = await deniedClient.GetAsync(url);
+        var allowed = await allowedClient.GetAsync(url);
 
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);

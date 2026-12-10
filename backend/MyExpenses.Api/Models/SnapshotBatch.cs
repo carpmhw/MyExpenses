@@ -20,7 +20,10 @@ public class SnapshotBatch
     public List<BankDetail> BankDetails { get; set; } = [];
     public List<StockDetail> StockDetails { get; set; } = [];
 
-    /// <summary>是否被總結報告引用為月結快照；查詢時由報告反向推得，不落地保存。</summary>
+    /// <summary>
+    /// 是否被總結報告引用為月結快照；查詢時由報告反向推得，不落地保存。
+    /// 僅快照列表與單筆查詢會填值，其他回應恆為 false。
+    /// </summary>
     [NotMapped]
     public bool IsMonthEnd { get; set; }
 }

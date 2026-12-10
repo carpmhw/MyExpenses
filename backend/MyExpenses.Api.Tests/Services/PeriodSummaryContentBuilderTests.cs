@@ -326,6 +326,7 @@ public sealed class PeriodSummaryContentBuilderTests
         public required TimeZoneService TimeZone { get; init; }
         public required PeriodSummaryContentBuilder Builder { get; init; }
 
+        /// <summary>只供 <see cref="CreateAsync"/> 使用；保留連線與 app 的擁有權以便一併釋放。</summary>
         private TestContext(SqliteConnection connection, WebApplication app)
         {
             _connection = connection;

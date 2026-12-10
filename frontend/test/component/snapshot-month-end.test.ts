@@ -7,6 +7,7 @@ import { mountWithAppProviders } from '../support/render'
 
 vi.mock('vue-chartjs', () => ({ Line: { template: '<div />' } }))
 
+/** 讓出一個 macrotask，使 mock 回應與後續的畫面更新完成後再斷言。 */
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 // Modal 以 portal 掛到 body，改用就地渲染的替身以便查詢內容。

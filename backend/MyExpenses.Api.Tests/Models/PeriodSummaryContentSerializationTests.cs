@@ -73,6 +73,58 @@ public sealed class PeriodSummaryContentSerializationTests
         Assert.Contains("\"differenceUnavailableReason\":\"IncompatibleNetWorthBasis\"", json);
     }
 
+    /// <summary>
+    /// 以固定字面值鎖住已寫入定格報告的 enum 名稱；改名或移除任一成員都會讓舊報告無法讀取。
+    /// 名稱刻意寫死，不可改用 <c>Enum.GetNames</c> 產生。
+    /// </summary>
+    [Theory]
+    [InlineData("None", "MissingStartSnapshot")]
+    [InlineData("NoHoldings", "MissingEndSnapshot")]
+    [InlineData("NoLedgerHistory", "IncompatibleNetWorthBasis")]
+    [InlineData("IncompleteLedgerCoverage", "MissingStartSnapshot")]
+    [InlineData("PeriodBeforeTrackingStart", "MissingStartSnapshot")]
+    [InlineData("InsufficientCashFlows", "MissingStartSnapshot")]
+    [InlineData("NoCashFlowSignChange", "MissingStartSnapshot")]
+    [InlineData("MissingTerminalValue", "MissingStartSnapshot")]
+    [InlineData("MissingOpeningValue", "MissingStartSnapshot")]
+    [InlineData("NoConvergence", "MissingStartSnapshot")]
+    [InlineData("NonFiniteResult", "MissingStartSnapshot")]
+    [InlineData("InsufficientHistoricalPrices", "MissingStartSnapshot")]
+    [InlineData("ZeroDenominator", "MissingStartSnapshot")]
+    [InlineData("InvalidPeriod", "MissingStartSnapshot")]
+    public void PersistedReasonNames_RemainReadable(string stockReason, string summaryReason)
+    {
+        var json = """
+            {
+              "schemaVersion": 1,
+              "incomeExpense": { "income": 0, "expense": 0, "balance": 0 },
+              "topCategories": [],
+              "creditCard": { "total": 0, "cards": [] },
+              "installments": { "due": 0, "paid": 0, "unpaid": 0, "nextMonthDue": null },
+              "netWorth": {
+                "start": { "snapshot": null, "unavailableReason": "$summary" },
+                "end": { "snapshot": null, "unavailableReason": "$summary" },
+                "difference": null,
+                "differenceUnavailableReason": "$summary"
+              },
+              "investment": { "realizedGainLoss": 0, "dividendIncome": 0 },
+              "annual": {
+                "months": [],
+                "twr": { "value": null, "unavailableReason": "$stock" },
+                "xirr": { "value": null, "unavailableReason": "$stock" },
+                "monthlyReportDifference": null
+              }
+            }
+            """.Replace("$stock", stockReason).Replace("$summary", summaryReason);
+
+        var restored = JsonSerializer.Deserialize<PeriodSummaryContent>(json, PeriodSummaryContent.JsonOptions)!;
+
+        Assert.Equal(stockReason, restored.Annual!.Twr.UnavailableReason.ToString());
+        Assert.Equal(stockReason, restored.Annual.Xirr.UnavailableReason.ToString());
+        Assert.Equal(summaryReason, restored.NetWorth.Start.UnavailableReason.ToString());
+        Assert.Equal(summaryReason, restored.NetWorth.DifferenceUnavailableReason.ToString());
+    }
+
     /// <summary>驗證缺快照的淨值以 null 加原因保存，不以 0 代替。</summary>
     [Fact]
     public void MissingNetWorth_RoundTripsAsNullWithReason()

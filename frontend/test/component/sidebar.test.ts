@@ -5,6 +5,7 @@ import { nextTick, ref } from 'vue'
 import Sidebar from '../../src/layouts/Sidebar.vue'
 import { createFetchMock, jsonResponse } from '../support/deferred'
 
+/** 讓出一個 macrotask，使 mock 回應與後續的畫面更新完成後再斷言。 */
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 /** 以固定未讀數量回應側邊欄的未讀查詢。 */

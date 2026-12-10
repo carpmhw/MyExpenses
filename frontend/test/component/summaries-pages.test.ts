@@ -8,6 +8,7 @@ import DetailPage from '../../src/pages/summaries/detail.vue'
 import type { PeriodSummaryContent, PeriodSummaryDetail, PeriodSummaryListItem } from '../../src/types'
 import { createFetchMock, deferred, jsonResponse } from '../support/deferred'
 
+/** 讓出一個 macrotask，使 mock 回應與後續的畫面更新完成後再斷言。 */
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 /** 掛載總結報告頁面，使用 memory router 避免依賴實際 App Shell。 */

@@ -6,7 +6,7 @@ namespace MyExpenses.Api.Tests.Services;
 
 public sealed class BusinessScheduleCalculatorTests
 {
-    /// <summary>驗證固定市場排程使用台灣時間並在 23:00 前保留當日 slot。</summary>
+    /// <summary>驗證月結 slot 取系統時區該月最後一天 23:50，含閏年二月與大小月。</summary>
     [Theory]
     [InlineData(2026, 2, 28)]
     [InlineData(2028, 2, 29)]
@@ -46,6 +46,7 @@ public sealed class BusinessScheduleCalculatorTests
         Assert.Equal(DateTimeOffset.Parse(expectedUtc).UtcDateTime, next);
     }
 
+    /// <summary>驗證固定市場排程使用台灣時間並在 23:00 前保留當日 slot。</summary>
     [Fact]
     public void CalculateFixedNextRunUtc_UsesTaiwanCutoff()
     {

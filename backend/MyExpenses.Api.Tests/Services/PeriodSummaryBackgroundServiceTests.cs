@@ -382,9 +382,12 @@ public sealed class PeriodSummaryBackgroundServiceTests
 
         /// <summary>讓指定月份的月報保存永久失敗。</summary>
         public Task FailMonthAsync(int month)
-            => Db.Database.ExecuteSqlRawAsync(
-                $"CREATE TRIGGER FailMonth BEFORE INSERT ON PeriodSummaryReports WHEN NEW.Month = {month:D} "
-                + "BEGIN SELECT RAISE(ABORT, 'x'); END");
+        {
+            // SQLite 的 trigger 定義不接受參數，只能組出字面值；month 為 int，沒有注入風險。
+            var sql = $"CREATE TRIGGER FailMonth BEFORE INSERT ON PeriodSummaryReports WHEN NEW.Month = {month:D} "
+                + "BEGIN SELECT RAISE(ABORT, 'x'); END";
+            return Db.Database.ExecuteSqlRawAsync(sql);
+        }
 
         /// <summary>建立外幣帳戶，使快照建立必須取得匯率。</summary>
         public async Task AddForeignAccountAsync()
