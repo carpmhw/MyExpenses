@@ -64,6 +64,10 @@ const defaultSchedule: AutoSnapshotConfig = {
 const scheduleOpen = ref(false)
 const scheduleForm = ref<AutoSnapshotConfig>({ ...defaultSchedule })
 
+/** 月結報告固定於月底 23:50 執行；此區間的自動快照可能與它同時寫入。僅提示，不阻擋儲存。 */
+const conflictsWithMonthEnd = computed(() =>
+  scheduleForm.value.timeOfDay >= '23:45' && scheduleForm.value.timeOfDay <= '23:59')
+
 const snapshotsQuery = useAsyncQuery<SnapshotListResponse>({
   key: () => ({
     resource: 'snapshots',
@@ -429,7 +433,13 @@ watch([dateStart, dateEnd], refreshSnapshotsForDateRange)
           </td>
           <td class="py-3 px-4 text-text-secondary text-sm w-[60px]">{{ (pagination.page.value - 1) * pagination.pageSize.value + index + 1 }}</td>
           <td class="py-3 px-4 text-text-secondary w-[160px]">{{ formatDate(item.snapshotDate) }}</td>
-          <td class="py-3 px-4 text-text-primary font-medium">{{ item.name }}</td>
+          <td class="py-3 px-4 text-text-primary font-medium">
+            {{ item.name }}
+            <span v-if="item.isMonthEnd" data-testid="month-end-badge" class="ml-2 inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-color-info-bg px-2 py-0.5 text-xs font-medium text-color-info-text">
+              <Icon name="Calendar" :size="12" />
+              月結
+            </span>
+          </td>
            <td class="py-3 px-4 text-text-primary font-bold text-sm text-right">
              <div>{{ formatSnapshotAggregate(item) }}</div>
              <div class="text-[10px] font-normal text-text-secondary">{{ snapshotBasisLabel(item) }}</div>
@@ -547,8 +557,19 @@ watch([dateStart, dateEnd], refreshSnapshotsForDateRange)
           <input
             v-model="scheduleForm.timeOfDay"
             type="time"
+            :aria-describedby="conflictsWithMonthEnd ? 'month-end-conflict-hint' : undefined"
             class="w-full px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
           />
+          <p
+            v-if="conflictsWithMonthEnd"
+            id="month-end-conflict-hint"
+            data-testid="month-end-conflict-hint"
+            role="status"
+            class="mt-2 flex items-start gap-2 rounded-lg bg-color-warning-bg px-3 py-2 text-xs text-color-warning-text"
+          >
+            <Icon name="AlertTriangle" :size="14" class="mt-0.5 shrink-0" />
+            <span>月結報告固定在每月最後一天 23:50 執行，可能同時寫入而產生兩張快照。建議改到 23:00–23:44，讓月底快照直接作為月結快照。</span>
+          </p>
         </div>
 
         <div v-if="scheduleForm.lastRunAt" class="text-xs text-text-secondary">

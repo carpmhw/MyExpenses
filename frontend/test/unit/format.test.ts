@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { formatShares } from '../../src/utils/format'
+import { formatMoney, formatShares } from '../../src/utils/format'
+
+describe('formatMoney', () => {
+  // 驗證後端未捨入的衍生金額（如股價 × 股數）最多只顯示兩位小數，不會出現第三位。
+  it('limits unrounded amounts to two decimal places', () => {
+    expect(formatMoney(1234.5678)).toBe('NT$ 1,234.57')
+    expect(formatMoney(-1234.5678)).toBe('NT$ -1,234.57')
+  })
+
+  // 驗證整數金額維持原本不補小數的外觀。
+  it('keeps whole amounts without decimals', () => {
+    expect(formatMoney(1234)).toBe('NT$ 1,234')
+  })
+})
 
 describe('formatShares', () => {
   // 驗證整數張數在換算後維持正確單位與數值。

@@ -11,7 +11,7 @@ async function flushPromises(): Promise<void> {
 }
 
 describe('schedules page', () => {
-  it('renders three backend-driven schedule cards and a responsive history surface', async () => {
+  it('renders four backend-driven schedule cards and a responsive history surface', async () => {
     const overview = [
       {
         jobKey: 'AutomaticSnapshot', displayName: '自動財務快照', configurationSource: 'AutoSnapshotConfig',
@@ -25,13 +25,17 @@ describe('schedules page', () => {
         jobKey: 'HistoricalMarketDataSync', displayName: '歷史行情同步', configurationSource: '固定市場排程',
         isEnabled: true, frequencyDescription: '台灣平日 23:30', scheduleTimeZoneId: 'Asia/Taipei', nextRunAtUtc: '2026-08-08T15:30:00Z', latestExecution: null,
       },
+      {
+        jobKey: 'PeriodSummary', displayName: '月結報告', configurationSource: '固定排程',
+        isEnabled: true, frequencyDescription: '每月最後一天 23:50', scheduleTimeZoneId: 'Asia/Taipei', nextRunAtUtc: '2026-08-31T15:50:00Z', latestExecution: null,
+      },
     ]
     const historyItem = {
       id: 1, jobKey: 'StockPriceUpdate', scheduledForUtc: '2026-08-08T15:00:00Z', scheduleTimeZoneId: 'Asia/Taipei',
       scheduledLocalDate: '2026-08-08', status: 'Succeeded', startedAtUtc: '2026-08-08T15:00:01Z', completedAtUtc: '2026-08-08T15:00:02Z',
       attemptCount: 1, targetCount: 1, succeededCount: 1, failedCount: 0, affectedCount: 1, resultCode: 'Completed', safeMessage: '完成',
     }
-    createFetchMock(input => String(input).includes('/schedules/executions')
+    const fetchMock = createFetchMock(input => String(input).includes('/schedules/executions')
       ? jsonResponse({ items: [historyItem], total: 1, page: 1, pageSize: 20 })
       : jsonResponse(overview))
     const router = createRouter({
@@ -44,7 +48,21 @@ describe('schedules page', () => {
     const wrapper = mount(SchedulesPage, { global: { plugins: [router] } })
     await flushPromises()
 
-    expect(wrapper.find('[aria-label="排程總覽"]').findAll('.bg-bg-card')).toHaveLength(3)
+    const section = wrapper.get('[aria-label="排程總覽"]')
+    const cards = section.findAll('.bg-bg-card')
+    expect(cards).toHaveLength(4)
+    // desktop 與 tablet 最多兩欄（2×2），mobile 單欄。
+    expect(section.classes()).toEqual(expect.arrayContaining(['grid-cols-1', 'md:grid-cols-2']))
+    expect(section.classes().filter(name => name.includes('grid-cols-3'))).toEqual([])
+    // 月結報告固定排程為唯讀；只有自動快照可導向設定。
+    expect(cards[3].text()).toContain('每月最後一天 23:50')
+    expect(cards[3].find('button, input, select').exists()).toBe(false)
+
+    const jobSelect = wrapper.findAll('select')[0]
+    expect(jobSelect.findAll('option').map(option => option.text())).toContain('月結報告')
+    await jobSelect.setValue('PeriodSummary')
+    await flushPromises()
+    expect(fetchMock.mock.calls.some(call => String(call[0]).includes('jobKey=PeriodSummary'))).toBe(true)
     expect(wrapper.text()).toContain('執行歷史')
     expect(wrapper.findAll('[class*="md:hidden"]').length).toBeGreaterThan(0)
     wrapper.unmount()

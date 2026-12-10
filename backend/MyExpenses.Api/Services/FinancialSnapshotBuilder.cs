@@ -1,9 +1,35 @@
+using Microsoft.EntityFrameworkCore;
+using MyExpenses.Api.Data;
 using MyExpenses.Api.Models;
 
 namespace MyExpenses.Api.Services;
 
 public static class FinancialSnapshotBuilder
 {
+    /// <summary>
+    /// 依資料庫目前的帳戶、持股與未繳分期建立快照但不保存，讓手動、自動與月結快照共用同一負債口徑。
+    /// 交易與保存由呼叫端持有；匯率不可用的例外原樣往外拋。
+    /// </summary>
+    public static async Task<SnapshotBatch> BuildFromCurrentDataAsync(
+        AppDbContext db,
+        string name,
+        string? notes,
+        DateTime now,
+        IExchangeRateService? exchangeRateService,
+        CancellationToken cancellationToken = default)
+    {
+        var bankAccounts = await db.BankAccounts.ToListAsync(cancellationToken);
+        var stocks = await db.Stocks.ToListAsync(cancellationToken);
+        var totalLiabilities = await db.InstallmentPayments
+            .Where(payment => !payment.IsPaid)
+            .SumAsync(payment => (decimal?)payment.Amount, cancellationToken) ?? 0m;
+        var exchangeRateSnapshot = await ExchangeRateSnapshotResolver.ResolveForAccountsAsync(
+            bankAccounts,
+            exchangeRateService,
+            cancellationToken);
+        return Build(name, notes, now, bankAccounts, stocks, exchangeRateSnapshot, totalLiabilities);
+    }
+
     /// <summary>使用 TWD identity 建立只含 TWD 或已由呼叫端確認的快照。</summary>
     public static SnapshotBatch Build(
         string name,

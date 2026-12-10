@@ -499,6 +499,107 @@ namespace MyExpenses.Api.Migrations
                     b.ToTable("PaymentMethods", (string)null);
                 });
 
+            modelBuilder.Entity("MyExpenses.Api.Models.PeriodSummaryGenerationAttempt", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("AttemptedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("Month")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PeriodType")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ResultCode")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AttemptedAtUtc");
+
+                    b.HasIndex("PeriodType", "Year", "Month", "AttemptedAtUtc");
+
+                    b.ToTable("PeriodSummaryGenerationAttempts", (string)null);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.PeriodSummaryReport", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ContentJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("GeneratedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsBackfilled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("Month")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("MonthEndSnapshotId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PeriodType")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ReadAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("SchemaVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Year")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MonthEndSnapshotId");
+
+                    b.HasIndex("PeriodType", "Year")
+                        .IsUnique()
+                        .HasFilter("Month IS NULL");
+
+                    b.HasIndex("PeriodType", "Year", "Month")
+                        .IsUnique();
+
+                    b.ToTable("PeriodSummaryReports", (string)null);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.PeriodSummarySettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("StartMonth")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("StartYear")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("PeriodSummarySettings", (string)null);
+                });
+
             modelBuilder.Entity("MyExpenses.Api.Models.ScheduledJobExecution", b =>
                 {
                     b.Property<long>("Id")
@@ -953,6 +1054,14 @@ namespace MyExpenses.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Installment");
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.PeriodSummaryReport", b =>
+                {
+                    b.HasOne("MyExpenses.Api.Models.SnapshotBatch", null)
+                        .WithMany()
+                        .HasForeignKey("MonthEndSnapshotId")
+                        .OnDelete(DeleteBehavior.SetNull);
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.SnapshotBatch", b =>

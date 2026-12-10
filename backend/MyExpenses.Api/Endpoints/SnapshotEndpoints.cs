@@ -45,7 +45,11 @@ public static class SnapshotEndpoints
         group.MapGet("/{id:int}", async (int id, AppDbContext db) =>
         {
             var snapshot = await db.SnapshotBatches.FindAsync(id);
-            return snapshot is not null ? Results.Ok(snapshot) : Results.NotFound();
+            if (snapshot is null) return Results.NotFound();
+
+            snapshot.IsMonthEnd = await db.PeriodSummaryReports
+                .AnyAsync(report => report.MonthEndSnapshotId == id);
+            return Results.Ok(snapshot);
         });
 
         group.MapDelete("/{id:int}", async (int id, AppDbContext db) =>
@@ -257,23 +261,13 @@ public static class SnapshotEndpoints
     {
         ArgumentNullException.ThrowIfNull(db);
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var bankAccounts = await db.BankAccounts.ToListAsync();
-        var stocks = await db.Stocks.ToListAsync();
-        var totalLiabilities = await db.InstallmentPayments
-                .Where(payment => !payment.IsPaid)
-                .SumAsync(payment => (decimal?)payment.Amount) ?? 0m;
         var now = DateTime.UtcNow;
-        var exchangeRateSnapshot = await ExchangeRateSnapshotResolver.ResolveForAccountsAsync(
-            bankAccounts,
-            exchangeRateService);
-        var snapshot = FinancialSnapshotBuilder.Build(
+        var snapshot = await FinancialSnapshotBuilder.BuildFromCurrentDataAsync(
+            db,
             $"快照 {now:yyyy-MM-dd HH:mm}",
             null,
             now,
-            bankAccounts,
-            stocks,
-            exchangeRateSnapshot,
-            totalLiabilities);
+            exchangeRateService);
 
         db.SnapshotBatches.Add(snapshot);
         await db.SaveChangesAsync();
@@ -282,7 +276,7 @@ public static class SnapshotEndpoints
         return snapshot;
     }
 
-    /// <summary>Returns paginated snapshot history filtered by an optional inclusive date range.</summary>
+    /// <summary>回傳分頁快照歷史，可用含首尾的日期區間篩選；另反查總結報告以標示 <c>IsMonthEnd</c>。</summary>
     public static async Task<SnapshotListResponse> ListSnapshotsAsync(
         int? page,
         int? pageSize,
@@ -302,6 +296,15 @@ public static class SnapshotEndpoints
             .Skip((p - 1) * ps)
             .Take(ps)
             .ToListAsync();
+
+        // 整頁一次反查報告引用，避免逐筆查詢。
+        var ids = items.Select(s => s.Id).ToList();
+        var monthEndIds = await db.PeriodSummaryReports
+            .Where(report => report.MonthEndSnapshotId != null && ids.Contains(report.MonthEndSnapshotId.Value))
+            .Select(report => report.MonthEndSnapshotId!.Value)
+            .ToListAsync();
+        foreach (var item in items)
+            item.IsMonthEnd = monthEndIds.Contains(item.Id);
 
         return new SnapshotListResponse(items, total, p, ps);
     }

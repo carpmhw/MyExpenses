@@ -10,8 +10,13 @@ export function formatCurrency(amount: number | null | undefined, currencyCode: 
   }).format(amount)
 }
 
+/**
+ * 以 NT$ 前綴顯示金額，最多兩位小數。
+ * 後端衍生金額（股價 × 股數、台帳均價分攤）刻意保留完整精度，捨入只在顯示層做；
+ * 不補零，維持整數金額原本的外觀。
+ */
 export function formatMoney(amount: number): string {
-  return `NT$ ${amount.toLocaleString()}`
+  return `NT$ ${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
 }
 
 /**

@@ -245,12 +245,13 @@ public sealed class FullStartupProgramTests
         Assert.Equal(HttpStatusCode.OK, readyResponse.StatusCode);
     }
 
-    /// <summary>確認三個正式註冊的 hosted services 已進入執行迴圈。</summary>
+    /// <summary>確認四個正式註冊的 hosted services 已進入執行迴圈。</summary>
     private static void AssertHostedServicesStarted(CapturingLoggerProvider logs)
     {
         Assert.True(logs.Contains("Snapshot background service started"));
         Assert.True(logs.Contains("Stock price update service started"));
         Assert.True(logs.Contains("Historical market data sync service started"));
+        Assert.True(logs.Contains("Period summary background service started"));
     }
 
     /// <summary>確認完整 host log 沒有目標 warning 或被捕捉後繼續執行的目標例外。</summary>

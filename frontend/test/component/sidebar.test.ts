@@ -1,8 +1,17 @@
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import Sidebar from '../../src/layouts/Sidebar.vue'
+import { createFetchMock, jsonResponse } from '../support/deferred'
+
+/** 讓出一個 macrotask，使 mock 回應與後續的畫面更新完成後再斷言。 */
+const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+
+/** 以固定未讀數量回應側邊欄的未讀查詢。 */
+function mockUnreadCount(unreadCount: number) {
+  createFetchMock(() => jsonResponse({ unreadCount, latest: null }))
+}
 
 /** 建立 Sidebar 測試所需的 router 與主題注入。 */
 async function mountSidebar(props: Record<string, unknown> = {}) {
@@ -30,6 +39,8 @@ async function mountSidebar(props: Record<string, unknown> = {}) {
 }
 
 describe('Sidebar responsive presentation', () => {
+  beforeEach(() => mockUnreadCount(0))
+
   it('renders the expanded desktop brand and navigation labels', async () => {
     const { wrapper } = await mountSidebar({ isCollapsed: false })
 
@@ -75,7 +86,7 @@ describe('Sidebar responsive presentation', () => {
 
   it('retains every navigation icon and hides compact-only text and section headings', async () => {
     const labels = [
-      '儀表板', '提款紀錄', '交易明細', '信用卡交易', '報表分析', '財務快照', '業務排程',
+      '儀表板', '提款紀錄', '交易明細', '信用卡交易', '報表分析', '總結報告', '財務快照', '業務排程',
       '分類管理', '支付方式管理', '使用者設定', '股票', '銀行帳戶', '信用卡',
     ]
     const { wrapper } = await mountSidebar({ isCollapsed: true })
@@ -137,6 +148,52 @@ describe('Sidebar responsive presentation', () => {
 
     await wrapper.get('a[href="/dashboard"]').trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(2)
+    wrapper.unmount()
+  })
+})
+
+describe('Sidebar unread period summary dot', () => {
+  const modes: Array<[string, Record<string, unknown>]> = [
+    ['expanded', { isCollapsed: false }],
+    ['collapsed', { isCollapsed: true }],
+    ['mobile drawer', { isMobile: true, isSidebarOpen: true }],
+  ]
+
+  it.each(modes)('shows an accessible unread dot in %s mode', async (_mode, props) => {
+    mockUnreadCount(2)
+    const { wrapper } = await mountSidebar(props)
+    await flush()
+
+    const link = wrapper.get('a[href="/summaries"]')
+    expect(link.find('[role="img"][aria-label="有未讀報告"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('names the unread state on the collapsed rail link, whose label replaces its content', async () => {
+    mockUnreadCount(1)
+    const { wrapper } = await mountSidebar({ isCollapsed: true })
+    await flush()
+
+    expect(wrapper.get('a[href="/summaries"]').attributes('aria-label')).toBe('總結報告（有未讀報告）')
+    wrapper.unmount()
+  })
+
+  it.each(modes)('shows no dot in %s mode when everything is read', async (_mode, props) => {
+    mockUnreadCount(0)
+    const { wrapper } = await mountSidebar(props)
+    await flush()
+
+    expect(wrapper.find('[aria-label="有未讀報告"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the navigation item active on a single report', async () => {
+    mockUnreadCount(0)
+    const { wrapper, router } = await mountSidebar()
+    await router.push('/summaries/3')
+    await nextTick()
+
+    expect(wrapper.get('a[href="/summaries"]').classes()).toContain('bg-bg-sidebar-active')
     wrapper.unmount()
   })
 })

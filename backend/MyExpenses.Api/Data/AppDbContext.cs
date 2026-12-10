@@ -77,6 +77,10 @@ public class AppDbContext : DbContext
                 nameof(ScheduledJobExecution.ResultCode),
                 nameof(ScheduledJobExecution.SafeMessage),
             },
+            [typeof(PeriodSummaryGenerationAttempt)] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                nameof(PeriodSummaryGenerationAttempt.ResultCode),
+            },
         };
 
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
@@ -101,6 +105,9 @@ public class AppDbContext : DbContext
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
     public DbSet<ScheduledJobExecution> ScheduledJobExecutions => Set<ScheduledJobExecution>();
+    public DbSet<PeriodSummaryReport> PeriodSummaryReports => Set<PeriodSummaryReport>();
+    public DbSet<PeriodSummarySettings> PeriodSummarySettings => Set<PeriodSummarySettings>();
+    public DbSet<PeriodSummaryGenerationAttempt> PeriodSummaryGenerationAttempts => Set<PeriodSummaryGenerationAttempt>();
 
     /// <summary>Normalizes allowlisted tracked strings before synchronously saving changes.</summary>
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -454,6 +461,35 @@ public class AppDbContext : DbContext
             entity.HasIndex(e => e.StartedAtUtc);
             entity.HasIndex(e => new { e.JobKey, e.StartedAtUtc });
             entity.HasIndex(e => new { e.Status, e.StartedAtUtc });
+        });
+
+        modelBuilder.Entity<PeriodSummaryReport>(entity =>
+        {
+            entity.ToTable("PeriodSummaryReports");
+            entity.Property(e => e.PeriodType).HasConversion<string>().HasMaxLength(10).IsRequired();
+            entity.Property(e => e.ContentJson).IsRequired();
+            entity.HasOne<SnapshotBatch>().WithMany()
+                .HasForeignKey(e => e.MonthEndSnapshotId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(e => new { e.PeriodType, e.Year, e.Month }).IsUnique();
+            // SQLite 唯一索引視 NULL 彼此不同，年報需另以部分索引限制每年一份。
+            entity.HasIndex(e => new { e.PeriodType, e.Year })
+                .IsUnique()
+                .HasFilter("Month IS NULL");
+        });
+
+        modelBuilder.Entity<PeriodSummarySettings>(entity =>
+        {
+            entity.ToTable("PeriodSummarySettings");
+        });
+
+        modelBuilder.Entity<PeriodSummaryGenerationAttempt>(entity =>
+        {
+            entity.ToTable("PeriodSummaryGenerationAttempts");
+            entity.Property(e => e.PeriodType).HasConversion<string>().HasMaxLength(10).IsRequired();
+            entity.Property(e => e.ResultCode).HasMaxLength(80).IsRequired();
+            entity.HasIndex(e => new { e.PeriodType, e.Year, e.Month, e.AttemptedAtUtc });
+            entity.HasIndex(e => e.AttemptedAtUtc);
         });
 
         ApplyUtcDateTimeConversions(modelBuilder);

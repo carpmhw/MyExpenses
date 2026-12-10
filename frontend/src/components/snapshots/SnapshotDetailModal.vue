@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { CurrencyCode, SnapshotBatch } from '../../types'
 import Modal from '../ui/Modal.vue'
+import Icon from '../ui/Icon.vue'
 import { formatCurrency, formatMoney, formatShares } from '../../utils/format'
 import { formatStockInstrumentType } from '../../utils/stock'
 import { formatSnapshotAccountSuffix, hasCompleteNetWorthBasis } from '../../utils/snapshot'
@@ -80,6 +81,10 @@ function gainLossClass(value: number): string {
       <div class="min-w-0 border-b border-border-default pb-4">
         <p class="text-sm text-text-secondary">快照日期</p>
         <p class="mt-1 text-base font-medium text-text-primary break-words">{{ formatDate(snapshot.snapshotDate) }}</p>
+        <span v-if="snapshot.isMonthEnd" data-testid="month-end-badge" class="mt-2 inline-flex items-center gap-1 rounded-full bg-color-info-bg px-2 py-0.5 text-xs font-medium text-color-info-text">
+          <Icon name="Calendar" :size="12" />
+          月結
+        </span>
         <p v-if="snapshot.notes?.trim()" class="mt-3 text-sm text-text-secondary whitespace-pre-wrap break-words">
           {{ snapshot.notes.trim() }}
         </p>

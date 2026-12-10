@@ -19,27 +19,7 @@ public static class ReportEndpoints
             var start = dateStart ?? new DateOnly(localNow.Year, 1, 1);
             var end = dateEnd ?? new DateOnly(localNow.Year, 12, 31);
 
-            var data = await db.Transactions
-                .Where(t => t.Date >= start && t.Date <= end)
-                .GroupBy(t => new { t.Date.Year, t.Date.Month })
-                .Select(g => new
-                {
-                    Year = g.Key.Year,
-                    Month = g.Key.Month,
-                    Income = g.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount),
-                    Expense = g.Where(t => t.Type == TransactionType.Expense).Sum(t => t.Amount)
-                })
-                .OrderBy(x => x.Year).ThenBy(x => x.Month)
-                .ToListAsync();
-
-            var result = data.Select(x => new
-            {
-                Month = $"{x.Year:D4}/{x.Month:D2}",
-                Income = x.Income,
-                Expense = x.Expense
-            });
-
-            return Results.Ok(result);
+            return Results.Ok(await GetIncomeExpenseTrendAsync(db, start, end));
         });
 
         group.MapGet("/category-distribution", async (DateOnly? dateStart, DateOnly? dateEnd, AppDbContext db, TimeZoneService timeZoneService) =>
@@ -48,29 +28,7 @@ public static class ReportEndpoints
             var start = dateStart ?? new DateOnly(localNow.Year, localNow.Month, 1);
             var end = dateEnd ?? start.AddMonths(1).AddDays(-1);
 
-            var totalExpense = await db.Transactions
-                .Where(t => t.Type == TransactionType.Expense && t.Date >= start && t.Date <= end)
-                .SumAsync(t => t.Amount);
-
-            if (totalExpense == 0)
-                return Results.Ok(Array.Empty<object>());
-
-            var data = await db.Transactions
-                .Where(t => t.Type == TransactionType.Expense && t.Date >= start && t.Date <= end)
-                .GroupBy(t => new { t.CategoryId, t.Category.Name, t.Category.Color, t.Category.Icon })
-                .Select(g => new
-                {
-                    CategoryId = g.Key.CategoryId,
-                    CategoryName = g.Key.Name,
-                    Color = g.Key.Color,
-                    Icon = g.Key.Icon,
-                    Total = g.Sum(t => t.Amount),
-                    Percentage = g.Sum(t => t.Amount) / totalExpense * 100
-                })
-                .OrderByDescending(x => x.Total)
-                .ToListAsync();
-
-            return Results.Ok(data);
+            return Results.Ok(await GetCategoryDistributionAsync(db, start, end));
         });
 
         group.MapGet("/stock-structure", async (string? broker, StockInstrumentType? instrumentType, AppDbContext db) =>
@@ -119,40 +77,12 @@ public static class ReportEndpoints
 
         group.MapGet("/installment-forecast", async (int? months, AppDbContext db, TimeZoneService timeZoneService) =>
         {
-            var forecastMonths = months ?? 6;
             var today = timeZoneService.GetLocalDate();
 
-            var unpaidPayments = await db.InstallmentPayments
-                .Include(p => p.Installment).ThenInclude(i => i!.Card)
-                .Where(p => !p.IsPaid && p.DueDate != null)
-                .ToListAsync();
-
-            var forecast = new List<object>();
-            for (var i = 0; i < forecastMonths; i++)
-            {
-                var monthStartDate = new DateOnly(today.Year, today.Month, 1).AddMonths(i);
-                var monthEndDate = monthStartDate.AddMonths(1).AddDays(-1);
-
-                var monthPayments = unpaidPayments
-                    .Where(p => p.DueDate!.Value >= monthStartDate && p.DueDate.Value <= monthEndDate)
-                    .ToList();
-
-                forecast.Add(new
-                {
-                    Month = $"{monthStartDate.Year:D4}/{monthStartDate.Month:D2}",
-                    TotalAmount = monthPayments.Sum(p => p.Amount),
-                    Payments = monthPayments.Select(p => new
-                    {
-                        CardBankName = p.Installment.Card?.BankName ?? "",
-                        Description = p.Installment.Description,
-                        Period = p.Period,
-                        Amount = p.Amount,
-                        DueDate = p.DueDate!.Value.ToString("yyyy-MM-dd")
-                    })
-                });
-            }
-
-            return Results.Ok(forecast);
+            return Results.Ok(await GetInstallmentForecastAsync(
+                db,
+                new DateOnly(today.Year, today.Month, 1),
+                months ?? 6));
         });
 
         group.MapGet("/dashboard-summary", async (
@@ -216,6 +146,110 @@ public static class ReportEndpoints
             }
         })
         .RequireApiTokenScope(ApiTokenScopes.ReportsRead);
+    }
+
+    /// <summary>
+    /// 依月份彙總含起迄日期間的普通帳目收支；沒有帳目的月份不回傳資料點。
+    /// 報表端點與期間總結共用，確保兩邊口徑一致。
+    /// </summary>
+    public static async Task<IReadOnlyList<IncomeExpenseTrendPoint>> GetIncomeExpenseTrendAsync(
+        AppDbContext db,
+        DateOnly start,
+        DateOnly end,
+        CancellationToken cancellationToken = default)
+    {
+        var data = await db.Transactions
+            .Where(t => t.Date >= start && t.Date <= end)
+            .GroupBy(t => new { t.Date.Year, t.Date.Month })
+            .Select(g => new
+            {
+                Year = g.Key.Year,
+                Month = g.Key.Month,
+                Income = g.Where(t => t.Type == TransactionType.Income).Sum(t => t.Amount),
+                Expense = g.Where(t => t.Type == TransactionType.Expense).Sum(t => t.Amount)
+            })
+            .OrderBy(x => x.Year).ThenBy(x => x.Month)
+            .ToListAsync(cancellationToken);
+
+        return data
+            .Select(x => new IncomeExpenseTrendPoint($"{x.Year:D4}/{x.Month:D2}", x.Income, x.Expense))
+            .ToList();
+    }
+
+    /// <summary>
+    /// 依金額由大到小回傳期間內的支出分類與占比；總支出為零時回傳空集合以避免除以零。
+    /// 報表端點與期間總結共用。
+    /// </summary>
+    public static async Task<IReadOnlyList<CategoryDistributionItem>> GetCategoryDistributionAsync(
+        AppDbContext db,
+        DateOnly start,
+        DateOnly end,
+        CancellationToken cancellationToken = default)
+    {
+        var totalExpense = await db.Transactions
+            .Where(t => t.Type == TransactionType.Expense && t.Date >= start && t.Date <= end)
+            .SumAsync(t => t.Amount, cancellationToken);
+
+        if (totalExpense == 0)
+            return [];
+
+        var data = await db.Transactions
+            .Where(t => t.Type == TransactionType.Expense && t.Date >= start && t.Date <= end)
+            .GroupBy(t => new { t.CategoryId, t.Category.Name, t.Category.Color, t.Category.Icon })
+            .Select(g => new
+            {
+                CategoryId = g.Key.CategoryId,
+                CategoryName = g.Key.Name,
+                Color = g.Key.Color,
+                Icon = g.Key.Icon,
+                Total = g.Sum(t => t.Amount),
+                Percentage = g.Sum(t => t.Amount) / totalExpense * 100
+            })
+            .OrderByDescending(x => x.Total)
+            .ToListAsync(cancellationToken);
+
+        return data
+            .Select(x => new CategoryDistributionItem(x.CategoryId, x.CategoryName, x.Color, x.Icon, x.Total, x.Percentage))
+            .ToList();
+    }
+
+    /// <summary>
+    /// 自指定月份起逐月彙總尚未繳款的分期。起始月由呼叫端決定：
+    /// forecast 端點用本月，期間總結用報告期間的下一個月。
+    /// </summary>
+    public static async Task<IReadOnlyList<InstallmentForecastMonth>> GetInstallmentForecastAsync(
+        AppDbContext db,
+        DateOnly firstMonth,
+        int months,
+        CancellationToken cancellationToken = default)
+    {
+        var unpaidPayments = await db.InstallmentPayments
+            .Include(p => p.Installment).ThenInclude(i => i!.Card)
+            .Where(p => !p.IsPaid && p.DueDate != null)
+            .ToListAsync(cancellationToken);
+
+        var forecast = new List<InstallmentForecastMonth>();
+        for (var i = 0; i < months; i++)
+        {
+            var monthStartDate = firstMonth.AddMonths(i);
+            var monthEndDate = monthStartDate.AddMonths(1).AddDays(-1);
+
+            var monthPayments = unpaidPayments
+                .Where(p => p.DueDate!.Value >= monthStartDate && p.DueDate.Value <= monthEndDate)
+                .ToList();
+
+            forecast.Add(new InstallmentForecastMonth(
+                $"{monthStartDate.Year:D4}/{monthStartDate.Month:D2}",
+                monthPayments.Sum(p => p.Amount),
+                monthPayments.Select(p => new InstallmentForecastPayment(
+                    p.Installment.Card?.BankName ?? "",
+                    p.Installment.Description,
+                    p.Period,
+                    p.Amount,
+                    p.DueDate!.Value.ToString("yyyy-MM-dd"))).ToList()));
+        }
+
+        return forecast;
     }
 
     /// <summary>建立 Dashboard 選定月份與前一月份的完整彙總。</summary>
@@ -716,6 +750,28 @@ public static class ReportEndpoints
             valuation.EstimatedNetSellValue);
     }
 }
+
+public sealed record IncomeExpenseTrendPoint(string Month, decimal Income, decimal Expense);
+
+public sealed record CategoryDistributionItem(
+    int CategoryId,
+    string CategoryName,
+    string Color,
+    string Icon,
+    decimal Total,
+    decimal Percentage);
+
+public sealed record InstallmentForecastMonth(
+    string Month,
+    decimal TotalAmount,
+    IReadOnlyList<InstallmentForecastPayment> Payments);
+
+public sealed record InstallmentForecastPayment(
+    string CardBankName,
+    string? Description,
+    int Period,
+    decimal Amount,
+    string DueDate);
 
 public sealed record NetWorthReportResponse(
     decimal TotalAssets,

@@ -106,7 +106,7 @@ public sealed class StockMarketRiskCalculatorTests
     public void Calculate_MarksCoverageMetricUnavailableWithoutPositiveGrossValue()
     {
         var result = StockMarketRiskCalculator.Calculate(
-            [Stock("零市值", "AAA", StockMarket.Twse, 0m, 100m)],
+            [Stock("缺現價", "AAA", StockMarket.Twse, 1m, 0m)],
             [],
             3,
             new DateOnly(2026, 8, 7));
@@ -237,6 +237,71 @@ public sealed class StockMarketRiskCalculatorTests
         var warning = Assert.Single(result.SyncWarnings);
         Assert.Equal(StockMarket.Twse, warning.Market);
         Assert.Equal("2330", warning.Symbol);
+    }
+
+    /// <summary>驗證已出清（股數為零）的持股不列入排除清單、持股數與同步警告。</summary>
+    [Fact]
+    public void Calculate_IgnoresClosedPositions()
+    {
+        var holdings = new[]
+        {
+            Stock("持有中", "AAA", StockMarket.Twse, 1m, 100m),
+            Stock("已出清", "BBB", StockMarket.Twse, 0m, 100m),
+        };
+        var states = new[]
+        {
+            new HistoricalPriceSyncState
+            {
+                Market = StockMarket.Twse,
+                Symbol = "BBB",
+                Status = HistoricalPriceSyncStatus.ProviderError,
+                SafeMessage = "已出清標的警告",
+            },
+        };
+
+        var result = StockMarketRiskCalculator.Calculate(
+            holdings,
+            CreatePriceSeries(StockMarket.Twse, "AAA", 60, 100m, 1.01m),
+            3,
+            new DateOnly(2026, 8, 7),
+            states);
+
+        Assert.Equal("AAA", Assert.Single(result.IncludedInstruments).Symbol);
+        Assert.Empty(result.ExcludedInstruments);
+        Assert.Equal(1, result.TotalHoldingCount);
+        Assert.Empty(result.SyncWarnings);
+    }
+
+    /// <summary>驗證全部持股出清時視為沒有持股，而不是沒有合格標的。</summary>
+    [Fact]
+    public void Calculate_ReportsNoHoldingsWhenAllPositionsClosed()
+    {
+        var result = StockMarketRiskCalculator.Calculate(
+            [Stock("已出清", "AAA", StockMarket.Twse, 0m, 100m)],
+            CreatePriceSeries(StockMarket.Twse, "AAA", 60, 100m, 1.01m),
+            3,
+            new DateOnly(2026, 8, 7));
+
+        Assert.Equal(0, result.TotalHoldingCount);
+        Assert.Empty(result.ExcludedInstruments);
+        Assert.Equal(StockMarketRiskUnavailableReason.NoHoldings, result.PortfolioAnnualizedVolatility.UnavailableReason);
+        Assert.Equal(StockMarketRiskUnavailableReason.NoHoldings, result.EligibleMarketValueCoverageMetric.UnavailableReason);
+    }
+
+    /// <summary>驗證跨券商同代號時，已出清那筆不會成為標的顯示名稱的來源。</summary>
+    [Fact]
+    public void Calculate_UsesOpenPositionNameWhenSameSymbolHasClosedRow()
+    {
+        var result = StockMarketRiskCalculator.Calculate(
+            [
+                Stock("已出清券商", "AAA", StockMarket.Twse, 0m, 100m),
+                Stock("持有券商", "AAA", StockMarket.Twse, 1m, 100m),
+            ],
+            CreatePriceSeries(StockMarket.Twse, "AAA", 60, 100m, 1.01m),
+            3,
+            new DateOnly(2026, 8, 7));
+
+        Assert.Equal("持有券商", Assert.Single(result.IncludedInstruments).Name);
     }
 
     /// <summary>驗證單調上升的組合累積路徑沒有最大回撤。</summary>

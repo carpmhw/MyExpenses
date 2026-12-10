@@ -3,11 +3,12 @@ using MyExpenses.Api.Models;
 
 namespace MyExpenses.Api.Services;
 
-/// <summary>集中計算三個業務排程的本地 wall-clock 與 UTC slot。</summary>
+/// <summary>集中計算業務排程的本地 wall-clock 與 UTC slot。</summary>
 public static class BusinessScheduleCalculator
 {
     private static readonly TimeOnly StockPriceTime = new(23, 0);
     private static readonly TimeOnly HistoricalSyncTime = new(23, 30);
+    private static readonly TimeOnly PeriodSummaryTime = new(23, 50);
 
     /// <summary>計算固定時區平日排程的下一個 UTC instant。</summary>
     public static DateTime CalculateFixedNextRunUtc(
@@ -127,6 +128,25 @@ public static class BusinessScheduleCalculator
     public static DateTime CalculateHistoricalSyncNextRunUtc(DateTime utcNow)
         => CalculateFixedNextRunUtc(utcNow, HistoricalSyncTime, TaiwanTimeZone);
 
+    /// <summary>取得指定月份月結報告時槽（系統時區月底 23:50）的 UTC instant。</summary>
+    public static DateTime CalculatePeriodSummarySlotUtc(int year, int month, TimeZoneInfo timeZone)
+        => ResolveLocalDateTimeUtc(
+            new DateOnly(year, month, DateTime.DaysInMonth(year, month)).ToDateTime(PeriodSummaryTime),
+            timeZone);
+
+    /// <summary>取得晚於目前時間的下一個月結報告時槽。</summary>
+    public static DateTime CalculatePeriodSummaryNextRunUtc(DateTime utcNow, TimeZoneInfo timeZone)
+    {
+        var normalizedNow = NormalizeUtc(utcNow);
+        var localNow = TimeZoneInfo.ConvertTimeFromUtc(normalizedNow, timeZone);
+        var thisMonth = CalculatePeriodSummarySlotUtc(localNow.Year, localNow.Month, timeZone);
+        if (thisMonth > normalizedNow)
+            return thisMonth;
+
+        var nextMonth = localNow.AddMonths(1);
+        return CalculatePeriodSummarySlotUtc(nextMonth.Year, nextMonth.Month, timeZone);
+    }
+
     /// <summary>固定台灣市場時區的識別與解析。</summary>
     public static TimeZoneInfo TaiwanTimeZone { get; } =
         TimeZoneInfo.FindSystemTimeZoneById("Asia/Taipei");
@@ -159,10 +179,10 @@ public sealed record BusinessScheduleDescriptor(
     string ScheduleTimeZoneId,
     DateTime? NextRunAtUtc);
 
-/// <summary>建立與 hosted services 共用計算器的三個業務排程 descriptor。</summary>
+/// <summary>建立與 hosted services 共用計算器的四個業務排程 descriptor。</summary>
 public static class BusinessScheduleDescriptorFactory
 {
-    /// <summary>依目前設定與 UTC 現在時間建立三個唯讀 descriptor。</summary>
+    /// <summary>依目前設定與 UTC 現在時間建立四個唯讀 descriptor。</summary>
     public static IReadOnlyList<BusinessScheduleDescriptor> Create(
         AutoSnapshotConfig? config,
         DateTime utcNow,
@@ -196,6 +216,14 @@ public static class BusinessScheduleDescriptorFactory
                 "台灣平日 23:30",
                 BusinessScheduleCalculator.TaiwanTimeZone.Id,
                 BusinessScheduleCalculator.CalculateHistoricalSyncNextRunUtc(utcNow)),
+            new BusinessScheduleDescriptor(
+                ScheduledJobKey.PeriodSummary,
+                "月結報告",
+                "固定排程",
+                true,
+                "每月最後一天 23:50",
+                systemTimeZone.Id,
+                BusinessScheduleCalculator.CalculatePeriodSummaryNextRunUtc(utcNow, systemTimeZone)),
         ];
     }
 

@@ -72,11 +72,7 @@ public sealed class ConsumptionQueryService
             .ToListAsync(cancellationToken);
         ordinary = ordinary.Where(item => !IsCreditCardRepayment(item)).ToList();
 
-        var credit = await _db.Installments
-            .AsNoTracking()
-            .Include(item => item.Card)
-            .Where(item => item.PurchaseDate >= validatedStartDate && item.PurchaseDate <= validatedEndDate)
-            .ToListAsync(cancellationToken);
+        var credit = await GetCreditCardItemsAsync(validatedStartDate, validatedEndDate, cancellationToken);
 
         IEnumerable<ConsumptionItem> items = ordinary.Select(ToOrdinaryItem);
         if (categoryId.HasValue)
@@ -87,7 +83,7 @@ public sealed class ConsumptionQueryService
         if (validatedSource == ConsumptionSource.CreditCard)
             items = Enumerable.Empty<ConsumptionItem>();
 
-        var creditItems = credit.Select(ToCreditCardItem);
+        IEnumerable<ConsumptionItem> creditItems = credit;
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
             creditItems = creditItems.Where(item => ContainsText(item.Description, normalizedSearch));
         if (validatedSource == ConsumptionSource.Ordinary || categoryId.HasValue)
@@ -131,6 +127,24 @@ public sealed class ConsumptionQueryService
                 "依消費日期認列信用卡消費總額，並排除生活分類且描述含信用卡帳單的繳款",
                 "只涵蓋資料庫中已記錄且符合條件的消費"),
             warnings);
+    }
+
+    /// <summary>
+    /// 回傳依購買日落在期間內的全部信用卡消費（不分頁），供查詢與期間總結共用認列口徑。
+    /// 卡費繳款是普通帳目而非刷卡紀錄，因此不會出現在這裡。
+    /// </summary>
+    public async Task<IReadOnlyList<ConsumptionItem>> GetCreditCardItemsAsync(
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken = default)
+    {
+        var installments = await _db.Installments
+            .AsNoTracking()
+            .Include(item => item.Card)
+            .Where(item => item.PurchaseDate >= startDate && item.PurchaseDate <= endDate)
+            .ToListAsync(cancellationToken);
+
+        return installments.Select(ToCreditCardItem).ToList();
     }
 
     /// <summary>判斷普通支出是否為信用卡帳單繳款。</summary>

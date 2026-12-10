@@ -50,7 +50,7 @@ public static class ScheduleEndpoints
         });
     }
 
-    /// <summary>查詢三個排程 descriptor 與每個工作最近一次 execution。</summary>
+    /// <summary>查詢四個排程 descriptor 與每個工作最近一次 execution。</summary>
     public static async Task<IReadOnlyList<ScheduleOverviewItem>> GetOverviewAsync(
         AppDbContext db,
         ScheduledJobExecutionRepository repository,

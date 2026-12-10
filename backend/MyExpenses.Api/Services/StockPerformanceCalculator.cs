@@ -2,7 +2,10 @@ using MyExpenses.Api.Models;
 
 namespace MyExpenses.Api.Services;
 
-/// <summary>描述股票績效 metric 因資料 gate 不可用的穩定原因。</summary>
+/// <summary>
+/// 描述股票績效 metric 因資料 gate 不可用的穩定原因。
+/// 成員名稱已寫入定格的總結報告 JSON，不可改名或移除。
+/// </summary>
 public enum StockPerformanceUnavailableReason
 {
     None,

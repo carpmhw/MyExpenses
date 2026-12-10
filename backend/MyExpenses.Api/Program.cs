@@ -228,6 +228,8 @@ builder.Services.AddSingleton<IExchangeRateService>(services =>
 builder.Services.AddScoped<InstallmentCommandService>();
 builder.Services.AddScoped<TransactionCommandService>();
 builder.Services.AddScoped<ConsumptionQueryService>();
+builder.Services.AddScoped<PeriodSummaryContentBuilder>();
+builder.Services.AddScoped<PeriodSummaryWorkflow>();
 builder.Services.AddScoped<StockLedgerService>();
 builder.Services.AddScoped<ScheduledJobExecutionRepository>();
 builder.Services.AddScoped<ScheduledJobExecutionRecoveryService>();
@@ -244,6 +246,7 @@ builder.Services.AddScoped<HistoricalMarketDataSynchronizer>(services =>
 builder.Services.AddHostedService<SnapshotBackgroundService>();
 builder.Services.AddHostedService<StockPriceUpdateService>();
 builder.Services.AddHostedService<HistoricalMarketDataSyncService>();
+builder.Services.AddHostedService<PeriodSummaryBackgroundService>();
 
 var app = builder.Build();
 
@@ -309,5 +312,6 @@ app.MapSnapshotEndpoints();
 app.MapExchangeRateEndpoints();
 app.MapSettingsEndpoints();
 app.MapScheduleEndpoints();
+app.MapPeriodSummaryEndpoints();
 
 app.Run();

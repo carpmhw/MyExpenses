@@ -27,3 +27,22 @@ export function formatStockOption(stock: Pick<StockOption | StockListItem, 'symb
   const broker = stock.broker?.trim() || '未設定券商'
   return `${stock.symbol} ${stock.name}｜${broker}`
 }
+
+/** 將績效 metric 的不可用原因轉成中文說明，股票績效報表與年報共用。 */
+export function formatPerformanceUnavailableReason(reason: string): string {
+  return {
+    NoHoldings: '目前沒有持股',
+    NoLedgerHistory: '尚無 Ledger 歷史',
+    IncompleteLedgerCoverage: 'Ledger 覆蓋不完整',
+    PeriodBeforeTrackingStart: '期間早於績效追蹤起點',
+    InsufficientCashFlows: '現金流不足',
+    NoCashFlowSignChange: '現金流沒有正負變化',
+    MissingTerminalValue: '缺少期末價值',
+    MissingOpeningValue: '缺少期初估值',
+    NoConvergence: '計算未收斂',
+    NonFiniteResult: '結果不是有限數值',
+    InsufficientHistoricalPrices: '歷史價格不足',
+    ZeroDenominator: '分母為零',
+    InvalidPeriod: '期間無效',
+  }[reason] ?? '資料不足'
+}

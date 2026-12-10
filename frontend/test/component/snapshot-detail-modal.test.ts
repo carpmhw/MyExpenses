@@ -28,6 +28,7 @@ const snapshot: SnapshotBatch = {
   stockDetails: [],
   exchangeRateUpdatedAt: '2026-08-01T00:00:00Z',
   exchangeRateIsStale: false,
+  isMonthEnd: false,
 }
 
 describe('snapshot detail stored exchange rates', () => {

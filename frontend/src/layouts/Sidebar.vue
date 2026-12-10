@@ -19,8 +19,10 @@ import {
   Activity,
   PanelLeftClose,
   PanelLeftOpen,
+  FileText,
 } from '@lucide/vue'
 import { useAuth } from '../composables/useAuth'
+import { useUnreadPeriodSummaries } from '../composables/useUnreadPeriodSummaries'
 
 const props = defineProps<{
   isMobile?: boolean
@@ -40,6 +42,7 @@ const router = useRouter()
 const auth = useAuth()
 const darkMode = inject<{ isDark: { value: boolean }; toggle: () => void }>('darkMode')!
 const isCompact = computed(() => Boolean(!props.isMobile && (props.isTablet || props.isCollapsed)))
+const { unreadCount } = useUnreadPeriodSummaries()
 
 const navItems = [
   { section: '主選單', items: [
@@ -48,6 +51,7 @@ const navItems = [
     { label: '交易明細', icon: Receipt, route: '/transactions' },
     { label: '信用卡交易', icon: CreditCard, route: '/installments' },
     { label: '報表分析', icon: BarChart3, route: '/reports' },
+    { label: '總結報告', icon: FileText, route: '/summaries' },
     { label: '財務快照', icon: Camera, route: '/snapshots' },
     { label: '業務排程', icon: Activity, route: '/schedules' },
   ] },
@@ -63,8 +67,16 @@ const navItems = [
   ] },
 ]
 
-/** 判斷目前路由是否為導覽項目的 active 路徑。 */
-const isActive = (path: string) => route.path === path
+/** 判斷目前路由是否為導覽項目的 active 路徑；單份總結報告仍屬於總結報告項目。 */
+const isActive = (path: string) =>
+  route.path === path || (path === '/summaries' && route.path.startsWith('/summaries/'))
+
+/** 只有總結報告項目帶未讀紅點。 */
+const hasUnreadDot = (path: string) => path === '/summaries' && unreadCount.value > 0
+
+/** 收合模式的 aria-label 會取代連結內容，未讀狀態必須併入名稱才讀得到。 */
+const compactLabel = (item: { label: string; route: string }) =>
+  hasUnreadDot(item.route) ? `${item.label}（有未讀報告）` : item.label
 
 /** 點擊手機導覽項目後關閉 Drawer，桌面與平板維持原狀態。 */
 function handleNavClick() {
@@ -139,10 +151,10 @@ function goToSettings() {
           v-for="item in section.items"
           :key="item.route"
           :to="item.route"
-          :title="isCompact ? item.label : undefined"
-          :aria-label="isCompact ? item.label : undefined"
+          :title="isCompact ? compactLabel(item) : undefined"
+          :aria-label="isCompact ? compactLabel(item) : undefined"
           :class="[
-            'flex items-center gap-3 rounded-lg py-2.5 text-sm transition-colors mb-1',
+            'relative flex items-center gap-3 rounded-lg py-2.5 text-sm transition-colors mb-1',
             isCompact ? 'justify-center px-2' : 'px-3',
             isActive(item.route)
               ? 'bg-bg-sidebar-active text-text-on-dark'
@@ -152,6 +164,14 @@ function goToSettings() {
         >
           <component :is="item.icon" class="w-[18px] h-[18px] shrink-0" :class="isActive(item.route) ? 'text-accent-primary' : ''" />
           <span v-if="!isCompact" class="whitespace-nowrap">{{ item.label }}</span>
+          <!-- 收合時疊在圖示右上角，展開時靠右。 -->
+          <span
+            v-if="hasUnreadDot(item.route)"
+            role="img"
+            aria-label="有未讀報告"
+            class="h-2 w-2 shrink-0 rounded-full bg-color-expense"
+            :class="isCompact ? 'absolute right-2.5 top-1.5' : 'ml-auto'"
+          />
         </router-link>
       </template>
     </nav>

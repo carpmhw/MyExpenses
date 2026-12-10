@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Dashboard from '../../src/pages/dashboard/index.vue'
 import { api } from '../../src/api'
 import { createTestRouter } from '../support/render'
@@ -150,6 +150,11 @@ function mockDashboardActivityData(): void {
 }
 
 describe('Dashboard reliability states', () => {
+  // 未讀報告卡片另有專屬測試；這裡固定為沒有未讀，避免打到真實 fetch。
+  beforeEach(() => {
+    vi.spyOn(api.periodSummaries, 'unread').mockResolvedValue({ unreadCount: 0, latest: null })
+  })
+
   afterEach(() => {
     vi.restoreAllMocks()
   })
