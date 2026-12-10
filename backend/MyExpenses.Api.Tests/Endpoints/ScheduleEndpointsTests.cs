@@ -46,9 +46,9 @@ public sealed class ScheduleEndpointsTests
         Assert.Equal(0, await db.SnapshotBatches.CountAsync());
     }
 
-    /// <summary>驗證總覽回傳三個 descriptor 並對停用快照省略 next run。</summary>
+    /// <summary>驗證總覽回傳四個 descriptor 並對停用快照省略 next run。</summary>
     [Fact]
-    public async Task GetOverviewAsync_ReturnsThreeDescriptorsAndLatestExecution()
+    public async Task GetOverviewAsync_ReturnsFourDescriptorsAndLatestExecution()
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync();
@@ -84,7 +84,9 @@ public sealed class ScheduleEndpointsTests
             CreateTimeZoneService(),
             new FixedTimeProvider(new DateTime(2026, 8, 8, 0, 0, 0, DateTimeKind.Utc)));
 
-        Assert.Equal(3, result.Count);
+        Assert.Equal(4, result.Count);
+        var summary = Assert.Single(result, item => item.JobKey == ScheduledJobKey.PeriodSummary);
+        Assert.Equal(new DateTime(2026, 8, 31, 15, 50, 0, DateTimeKind.Utc), summary.NextRunAtUtc);
         var snapshot = Assert.Single(result, item => item.JobKey == ScheduledJobKey.AutomaticSnapshot);
         Assert.False(snapshot.IsEnabled);
         Assert.Null(snapshot.NextRunAtUtc);

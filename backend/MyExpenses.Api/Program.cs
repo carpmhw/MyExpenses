@@ -246,6 +246,7 @@ builder.Services.AddScoped<HistoricalMarketDataSynchronizer>(services =>
 builder.Services.AddHostedService<SnapshotBackgroundService>();
 builder.Services.AddHostedService<StockPriceUpdateService>();
 builder.Services.AddHostedService<HistoricalMarketDataSyncService>();
+builder.Services.AddHostedService<PeriodSummaryBackgroundService>();
 
 var app = builder.Build();
 

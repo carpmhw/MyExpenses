@@ -179,10 +179,10 @@ public sealed record BusinessScheduleDescriptor(
     string ScheduleTimeZoneId,
     DateTime? NextRunAtUtc);
 
-/// <summary>建立與 hosted services 共用計算器的三個業務排程 descriptor。</summary>
+/// <summary>建立與 hosted services 共用計算器的四個業務排程 descriptor。</summary>
 public static class BusinessScheduleDescriptorFactory
 {
-    /// <summary>依目前設定與 UTC 現在時間建立三個唯讀 descriptor。</summary>
+    /// <summary>依目前設定與 UTC 現在時間建立四個唯讀 descriptor。</summary>
     public static IReadOnlyList<BusinessScheduleDescriptor> Create(
         AutoSnapshotConfig? config,
         DateTime utcNow,
@@ -216,6 +216,14 @@ public static class BusinessScheduleDescriptorFactory
                 "台灣平日 23:30",
                 BusinessScheduleCalculator.TaiwanTimeZone.Id,
                 BusinessScheduleCalculator.CalculateHistoricalSyncNextRunUtc(utcNow)),
+            new BusinessScheduleDescriptor(
+                ScheduledJobKey.PeriodSummary,
+                "月結報告",
+                "固定排程",
+                true,
+                "每月最後一天 23:50",
+                systemTimeZone.Id,
+                BusinessScheduleCalculator.CalculatePeriodSummaryNextRunUtc(utcNow, systemTimeZone)),
         ];
     }
 

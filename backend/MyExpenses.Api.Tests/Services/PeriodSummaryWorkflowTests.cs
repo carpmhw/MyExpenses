@@ -188,11 +188,11 @@ public sealed class PeriodSummaryWorkflowTests
     }
 
     [Fact]
-    public async Task RunMonthEnd_NonDecember_OnlyGeneratesMonthlyReport()
+    public async Task RunPeriods_SingleMonth_OnlyGeneratesMonthlyReport()
     {
         await using var test = await TestContext.CreateAsync(NovemberSlot);
 
-        var result = await test.Workflow.RunMonthEndAsync(NovemberEnd);
+        var result = await test.Workflow.RunPeriodsAsync([new(2026, 11)]);
 
         Assert.Equal(ScheduledJobWorkflowOutcome.Succeeded, result.Outcome);
         Assert.Equal(["month-2026-11"], result.TargetKeys);
@@ -200,13 +200,13 @@ public sealed class PeriodSummaryWorkflowTests
     }
 
     [Fact]
-    public async Task RunMonthEnd_December_GeneratesYearAfterMonthSharingOneSnapshot()
+    public async Task RunPeriods_December_GeneratesYearAfterMonthSharingOneSnapshot()
     {
         await using var test = await TestContext.CreateAsync(Utc(12, 31, 15, 50));
         for (var month = 1; month <= 11; month++)
             await test.AddMonthlyReportAsync(2026, month, 100m);
 
-        var result = await test.Workflow.RunMonthEndAsync(new DateOnly(2026, 12, 31));
+        var result = await test.Workflow.RunPeriodsAsync([new(2026, 12), new(2026, null)]);
 
         Assert.Equal(ScheduledJobWorkflowOutcome.Succeeded, result.Outcome);
         Assert.Equal(["month-2026-12", "year-2026"], result.SucceededTargetKeys);
@@ -222,13 +222,13 @@ public sealed class PeriodSummaryWorkflowTests
     }
 
     [Fact]
-    public async Task RunMonthEnd_DecemberMonthFailsFirst_YearStillRunsAndRetrySharesItsSnapshot()
+    public async Task RunPeriods_DecemberMonthFailsFirst_YearStillRunsAndRetrySharesItsSnapshot()
     {
         await using var test = await TestContext.CreateAsync(Utc(12, 31, 15, 50));
         await test.AddForeignAccountAsync();
         test.Rates.Failures = 1;
 
-        var execution = await test.RunWithRunnerAsync(new DateOnly(2026, 12, 31));
+        var execution = await test.RunWithRunnerAsync(new DateOnly(2026, 12, 31), new(2026, 12), new(2026, null));
 
         Assert.Equal(ScheduledJobExecutionStatus.Succeeded, execution.Status);
         Assert.Equal(2, execution.AttemptCount);
@@ -256,7 +256,7 @@ public sealed class PeriodSummaryWorkflowTests
     }
 
     [Fact]
-    public async Task RunMonthEnd_RetryCrossingMidnight_DoesNotCreateSnapshot()
+    public async Task RunPeriods_RetryCrossingMidnight_DoesNotCreateSnapshot()
     {
         await using var test = await TestContext.CreateAsync(NovemberSlot);
         var closing = await test.AddSnapshotAsync(Utc(11, 28, 4, 0), 500m);
@@ -264,7 +264,7 @@ public sealed class PeriodSummaryWorkflowTests
         test.Rates.Failures = int.MaxValue;
         test.Rates.AdvancePerFailure = TimeSpan.FromMinutes(5);
 
-        var execution = await test.RunWithRunnerAsync(NovemberEnd);
+        var execution = await test.RunWithRunnerAsync(NovemberEnd, new PeriodSummaryPeriod(2026, 11));
 
         Assert.Equal(ScheduledJobExecutionStatus.Succeeded, execution.Status);
         Assert.Equal(3, execution.AttemptCount);
@@ -278,7 +278,7 @@ public sealed class PeriodSummaryWorkflowTests
     [Theory]
     [InlineData(true, ScheduledJobRetryClassification.Retryable)]
     [InlineData(false, ScheduledJobRetryClassification.Permanent)]
-    public async Task RunMonthEnd_ExchangeRateUnavailable_ReportsClassificationAndSavesNothing(
+    public async Task RunPeriods_ExchangeRateUnavailable_ReportsClassificationAndSavesNothing(
         bool isRetryable,
         ScheduledJobRetryClassification expected)
     {
@@ -287,7 +287,7 @@ public sealed class PeriodSummaryWorkflowTests
         test.Rates.Failures = int.MaxValue;
         test.Rates.IsRetryable = isRetryable;
 
-        var result = await test.Workflow.RunMonthEndAsync(NovemberEnd);
+        var result = await test.Workflow.RunPeriodsAsync([new(2026, 11)]);
 
         Assert.Equal(ScheduledJobWorkflowOutcome.Failed, result.Outcome);
         Assert.Equal(expected, result.Retryability);
@@ -421,9 +421,13 @@ public sealed class PeriodSummaryWorkflowTests
             await Db.SaveChangesAsync();
         }
 
-        /// <summary>透過共用 runner 執行月底時槽，不等待重試間隔。</summary>
-        public Task<ScheduledJobExecution> RunWithRunnerAsync(DateOnly localDate)
-            => new ScheduledJobRunner(
+        /// <summary>透過共用 runner 執行指定期間，不等待重試間隔。</summary>
+        public Task<ScheduledJobExecution> RunWithRunnerAsync(
+            DateOnly localDate,
+            params PeriodSummaryPeriod[] periods)
+        {
+            var pending = periods.ToList();
+            return new ScheduledJobRunner(
                     new ScheduledJobExecutionRepository(Db),
                     NullLogger<ScheduledJobRunner>.Instance,
                     TimeProvider.System,
@@ -433,7 +437,8 @@ public sealed class PeriodSummaryWorkflowTests
                     Clock.UtcNow,
                     "Asia/Taipei",
                     localDate,
-                    (_, token) => Workflow.RunMonthEndAsync(localDate, token));
+                    (_, token) => Workflow.RunPeriodsAsync(pending, token));
+        }
 
         /// <summary>讀取唯一一份報告。</summary>
         public Task<PeriodSummaryReport> SingleReportAsync()

@@ -108,7 +108,7 @@ public sealed class BusinessScheduleCalculatorTests
         Assert.Equal(new DateTime(2026, 11, 1, 5, 30, 0, DateTimeKind.Utc), utc);
     }
 
-    /// <summary>驗證 descriptor 同時描述三個排程並使用後端計算的 next run。</summary>
+    /// <summary>驗證 descriptor 同時描述四個排程並使用後端計算的 next run。</summary>
     [Fact]
     public void CreateDescriptors_ReturnsAllBusinessSchedules()
     {
@@ -118,7 +118,14 @@ public sealed class BusinessScheduleCalculatorTests
             new DateTime(2026, 7, 15, 8, 0, 0, DateTimeKind.Utc),
             TimeZoneInfo.FindSystemTimeZoneById("Asia/Taipei"));
 
-        Assert.Equal(3, descriptors.Count);
+        Assert.Equal(4, descriptors.Count);
+        Assert.Contains(descriptors, descriptor => descriptor.JobKey == ScheduledJobKey.PeriodSummary
+            && descriptor.DisplayName == "月結報告"
+            && descriptor.ConfigurationSource == "固定排程"
+            && descriptor.IsEnabled
+            && descriptor.FrequencyDescription == "每月最後一天 23:50"
+            && descriptor.ScheduleTimeZoneId == "Asia/Taipei"
+            && descriptor.NextRunAtUtc == new DateTime(2026, 7, 31, 15, 50, 0, DateTimeKind.Utc));
         Assert.Contains(descriptors, descriptor => descriptor.JobKey == ScheduledJobKey.AutomaticSnapshot
             && descriptor.NextRunAtUtc is null
             && !descriptor.IsEnabled);

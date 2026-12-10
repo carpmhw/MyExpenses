@@ -5,6 +5,19 @@ using MyExpenses.Api.Models;
 
 namespace MyExpenses.Api.Services;
 
+/// <summary>識別一份總結報告的期間；<see cref="Month"/> 為 null 代表年報。</summary>
+public readonly record struct PeriodSummaryPeriod(int Year, int? Month)
+{
+    public PeriodSummaryPeriodType PeriodType
+        => Month is null ? PeriodSummaryPeriodType.Year : PeriodSummaryPeriodType.Month;
+
+    /// <summary>期末所在月份；年報固定為 12 月。</summary>
+    public int ClosingMonth => Month ?? 12;
+
+    /// <summary>execution 內的目標身分。</summary>
+    public string Key => Month is null ? $"year-{Year:D4}" : $"month-{Year:D4}-{Month:D2}";
+}
+
 /// <summary>
 /// 產生並保存月報與年報。月結快照（若新建）與報告在同一交易內保存，
 /// 因此中斷或失敗不會留下沒有報告引用的半套結果。
@@ -50,51 +63,64 @@ public sealed class PeriodSummaryWorkflow
         => GenerateAsync(year, null, cancellationToken);
 
     /// <summary>
-    /// 月底時槽的 workflow：先月報，12 月再年報。兩者各自成敗，月報失敗不阻擋年報；
-    /// 以時槽的本地日期決定期間，使跨過午夜的重試仍產生原本的月份。
+    /// 依序產生多個期間，各自成敗並各寫一筆嘗試紀錄，任一失敗不阻擋後續期間。
+    /// 呼叫端傳入的清單會原地移除已成功與永久失敗的期間，使 runner 在同一 execution 內重試時
+    /// 只重做暫時性失敗者，永久失敗不會被重複計入連續失敗次數。
     /// </summary>
-    public async Task<ScheduledJobWorkflowResult> RunMonthEndAsync(
-        DateOnly scheduledLocalDate,
+    public async Task<ScheduledJobWorkflowResult> RunPeriodsAsync(
+        List<PeriodSummaryPeriod> pending,
         CancellationToken cancellationToken = default)
     {
-        var year = scheduledLocalDate.Year;
-        var month = scheduledLocalDate.Month;
-        var periods = new List<(string Key, int? Month)> { ($"month-{year:D4}-{month:D2}", month) };
-        if (month == 12)
-            periods.Add(($"year-{year:D4}", null));
-
+        var targets = pending.ToList();
         var succeeded = new List<string>();
         var failed = new Dictionary<string, string>(StringComparer.Ordinal);
         var affected = new List<string>();
         var retryable = false;
-        foreach (var period in periods)
+        foreach (var period in targets)
         {
+            var resultCode = PeriodSummaryGenerationAttempt.CompletedResultCode;
+            var isRetryable = false;
             try
             {
-                var report = await GenerateAsync(year, period.Month, cancellationToken);
+                var report = await GenerateAsync(period.Year, period.Month, cancellationToken);
                 succeeded.Add(period.Key);
                 if (report is not null)
                     affected.Add($"period-summary-{report.Id}");
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
-                // 清掉回滾後仍被追蹤的實體，避免下一個期間把它們一併寫入。
+                // 清掉回滾後仍被追蹤的實體，避免與嘗試紀錄或下一個期間一併寫入。
                 _db.ChangeTracker.Clear();
                 if (exception is ExchangeRateUnavailableException unavailable)
                 {
-                    failed[period.Key] = "ExchangeRateUnavailable";
-                    retryable |= unavailable.IsRetryable;
+                    resultCode = "ExchangeRateUnavailable";
+                    isRetryable = unavailable.IsRetryable;
                 }
                 else if (RetryClassification.IsRetryable(exception))
                 {
-                    failed[period.Key] = "DatabaseBusy";
-                    retryable = true;
+                    resultCode = "DatabaseBusy";
+                    isRetryable = true;
                 }
                 else
                 {
-                    failed[period.Key] = "PeriodSummaryFailure";
+                    resultCode = "PeriodSummaryFailure";
                 }
+
+                failed[period.Key] = resultCode;
+                retryable |= isRetryable;
             }
+
+            _db.PeriodSummaryGenerationAttempts.Add(new PeriodSummaryGenerationAttempt
+            {
+                PeriodType = period.PeriodType,
+                Year = period.Year,
+                Month = period.Month,
+                AttemptedAtUtc = DateTime.SpecifyKind(_timeProvider.GetUtcNow().UtcDateTime, DateTimeKind.Utc),
+                ResultCode = resultCode,
+            });
+            await _db.SaveChangesAsync(cancellationToken);
+            if (!isRetryable)
+                pending.Remove(period);
         }
 
         return new ScheduledJobWorkflowResult
@@ -110,10 +136,10 @@ public sealed class PeriodSummaryWorkflow
                     ? ScheduledJobRetryClassification.Retryable
                     : ScheduledJobRetryClassification.Permanent,
             TargetsEnumerated = true,
-            TargetCount = periods.Count,
+            TargetCount = targets.Count,
             SucceededCount = succeeded.Count,
             FailedCount = failed.Count,
-            TargetKeys = periods.Select(period => period.Key).ToList(),
+            TargetKeys = targets.Select(period => period.Key).ToList(),
             SucceededTargetKeys = succeeded,
             FailedTargetCodes = failed,
             AffectedRowKeys = affected,

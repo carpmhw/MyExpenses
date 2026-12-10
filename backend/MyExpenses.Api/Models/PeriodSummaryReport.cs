@@ -40,6 +40,9 @@ public sealed class PeriodSummarySettings
 /// <summary>保存單一期間的一次產生嘗試，供重試間隔判斷與保留期限清理。</summary>
 public sealed class PeriodSummaryGenerationAttempt
 {
+    /// <summary>成功嘗試的結果代碼；連續失敗次數由最近一次成功之後起算。</summary>
+    public const string CompletedResultCode = "Completed";
+
     public long Id { get; set; }
     public PeriodSummaryPeriodType PeriodType { get; set; }
     public int Year { get; set; }
