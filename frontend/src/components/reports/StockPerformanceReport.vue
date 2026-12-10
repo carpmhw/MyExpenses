@@ -11,6 +11,7 @@ import { useTimeZone } from '../../composables/useTimeZone'
 import { addCalendarYears } from '../../utils/timezone'
 import { formatMoney } from '../../utils/format'
 import { getThemeColor } from '../../utils/themeColor'
+import { formatPerformanceUnavailableReason } from '../../utils/stock'
 
 type PerformancePeriod = 'ytd' | '1y' | '3y' | '5y' | 'all'
 
@@ -52,25 +53,6 @@ const chartColors = computed(() => ({
   grid: getThemeColor('--color-chart-grid', darkMode.isDark.value ? '#4B5563' : '#D2DAE4'),
 }))
 
-// 將 backend unavailable reason 轉成可直接呈現給使用者的說明。
-function formatUnavailableReason(reason: string): string {
-  return {
-    NoHoldings: '目前沒有持股',
-    NoLedgerHistory: '尚無 Ledger 歷史',
-    IncompleteLedgerCoverage: 'Ledger 覆蓋不完整',
-    PeriodBeforeTrackingStart: '期間早於績效追蹤起點',
-    InsufficientCashFlows: '現金流不足',
-    NoCashFlowSignChange: '現金流沒有正負變化',
-    MissingTerminalValue: '缺少期末價值',
-    MissingOpeningValue: '缺少期初估值',
-    NoConvergence: '計算未收斂',
-    NonFiniteResult: '結果不是有限數值',
-    InsufficientHistoricalPrices: '歷史價格不足',
-    ZeroDenominator: '分母為零',
-    InvalidPeriod: '期間無效',
-  }[reason] ?? '資料不足'
-}
-
 // 將一般金額與百分比 metric 統一轉成 KPI 顯示值，null 絕不轉成零。
 function formatMetric(metric: StockPerformanceMetric, percentage = false): string {
   if (metric.value === null) return '不可用'
@@ -79,7 +61,7 @@ function formatMetric(metric: StockPerformanceMetric, percentage = false): strin
 
 // 取得 metric 的 unavailable reason；可用數值不顯示誤導性的錯誤文字。
 function metricReason(metric: StockPerformanceMetric): string {
-  return metric.value === null ? formatUnavailableReason(metric.unavailableReason) : ''
+  return metric.value === null ? formatPerformanceUnavailableReason(metric.unavailableReason) : ''
 }
 
 // 將 XIRR 期初估值來源轉成追蹤狀態可讀文字。
@@ -172,7 +154,7 @@ const monthlyChartOptions = computed(() => ({
           <div v-if="report.hasSyntheticOpeningBalances || report.dataQuality.hasIncompleteLedgerCoverage || report.dataQuality.priceCoverage < 1 || report.xirr.unavailableReason === 'MissingOpeningValue'" data-testid="performance-data-quality" class="space-y-2 rounded-xl border border-color-warning-border bg-color-warning-bg p-4 text-sm text-color-warning-text">
             <p class="font-medium">資料品質與追蹤邊界</p>
             <p v-if="report.hasSyntheticOpeningBalances">包含 synthetic opening；報酬只從 baseline date 開始，系統不推測 acquisition date。</p>
-            <p v-if="report.dataQuality.hasIncompleteLedgerCoverage">{{ formatUnavailableReason(report.dataQuality.trackingStartReason) }}</p>
+            <p v-if="report.dataQuality.hasIncompleteLedgerCoverage">{{ formatPerformanceUnavailableReason(report.dataQuality.trackingStartReason) }}</p>
             <p v-if="report.dataQuality.priceCoverage < 1">raw Close 價格覆蓋率：{{ (report.dataQuality.priceCoverage * 100).toFixed(1) }}%</p>
             <p v-if="report.xirr.unavailableReason === 'MissingOpeningValue'">缺少績效期間開始前完整 raw Close，因此無法可靠計算 XIRR。</p>
           </div>

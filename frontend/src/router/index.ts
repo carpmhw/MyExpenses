@@ -46,6 +46,18 @@ const router = createRouter({
       meta: { title: '報表分析' },
     },
     {
+      path: '/summaries',
+      name: 'summaries',
+      component: () => import('../pages/summaries/index.vue'),
+      meta: { title: '總結報告' },
+    },
+    {
+      path: '/summaries/:id(\\d+)',
+      name: 'summary-detail',
+      component: () => import('../pages/summaries/detail.vue'),
+      meta: { title: '總結報告' },
+    },
+    {
       path: '/categories',
       name: 'categories',
       component: () => import('../pages/categories/index.vue'),
