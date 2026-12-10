@@ -228,6 +228,7 @@ builder.Services.AddSingleton<IExchangeRateService>(services =>
 builder.Services.AddScoped<InstallmentCommandService>();
 builder.Services.AddScoped<TransactionCommandService>();
 builder.Services.AddScoped<ConsumptionQueryService>();
+builder.Services.AddScoped<PeriodSummaryContentBuilder>();
 builder.Services.AddScoped<StockLedgerService>();
 builder.Services.AddScoped<ScheduledJobExecutionRepository>();
 builder.Services.AddScoped<ScheduledJobExecutionRecoveryService>();
