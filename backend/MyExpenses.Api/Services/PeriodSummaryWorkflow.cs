@@ -216,24 +216,14 @@ public sealed class PeriodSummaryWorkflow
                 return latest;
         }
 
-        var bankAccounts = await _db.BankAccounts.ToListAsync(cancellationToken);
-        var stocks = await _db.Stocks.ToListAsync(cancellationToken);
-        var totalLiabilities = await _db.InstallmentPayments
-            .Where(payment => !payment.IsPaid)
-            .SumAsync(payment => (decimal?)payment.Amount, cancellationToken) ?? 0m;
-        var exchangeRateSnapshot = await ExchangeRateSnapshotResolver.ResolveForAccountsAsync(
-            bankAccounts,
-            _exchangeRateService,
-            cancellationToken);
         var nowUtc = DateTime.SpecifyKind(_timeProvider.GetUtcNow().UtcDateTime, DateTimeKind.Utc);
-        var snapshot = FinancialSnapshotBuilder.Build(
+        var snapshot = await FinancialSnapshotBuilder.BuildFromCurrentDataAsync(
+            _db,
             $"月結快照 {_timeZoneService.ConvertUtcToLocal(nowUtc):yyyy-MM-dd HH:mm}",
             "系統自動建立",
             nowUtc,
-            bankAccounts,
-            stocks,
-            exchangeRateSnapshot,
-            totalLiabilities);
+            _exchangeRateService,
+            cancellationToken);
         _db.SnapshotBatches.Add(snapshot);
         await _db.SaveChangesAsync(cancellationToken);
         return snapshot;

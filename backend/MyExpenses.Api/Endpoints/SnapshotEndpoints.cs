@@ -257,23 +257,13 @@ public static class SnapshotEndpoints
     {
         ArgumentNullException.ThrowIfNull(db);
         await using var transaction = await db.Database.BeginTransactionAsync();
-        var bankAccounts = await db.BankAccounts.ToListAsync();
-        var stocks = await db.Stocks.ToListAsync();
-        var totalLiabilities = await db.InstallmentPayments
-                .Where(payment => !payment.IsPaid)
-                .SumAsync(payment => (decimal?)payment.Amount) ?? 0m;
         var now = DateTime.UtcNow;
-        var exchangeRateSnapshot = await ExchangeRateSnapshotResolver.ResolveForAccountsAsync(
-            bankAccounts,
-            exchangeRateService);
-        var snapshot = FinancialSnapshotBuilder.Build(
+        var snapshot = await FinancialSnapshotBuilder.BuildFromCurrentDataAsync(
+            db,
             $"快照 {now:yyyy-MM-dd HH:mm}",
             null,
             now,
-            bankAccounts,
-            stocks,
-            exchangeRateSnapshot,
-            totalLiabilities);
+            exchangeRateService);
 
         db.SnapshotBatches.Add(snapshot);
         await db.SaveChangesAsync();
