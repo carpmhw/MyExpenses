@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   LayoutDashboard,
@@ -20,6 +20,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   FileText,
+  X,
 } from '@lucide/vue'
 import { useAuth } from '../composables/useAuth'
 import { useUnreadPeriodSummaries } from '../composables/useUnreadPeriodSummaries'
@@ -78,6 +79,41 @@ const hasUnreadDot = (path: string) => path === '/summaries' && unreadCount.valu
 const compactLabel = (item: { label: string; route: string }) =>
   hasUnreadDot(item.route) ? `${item.label}（有未讀報告）` : item.label
 
+const drawer = ref<HTMLElement | null>(null)
+const closeButton = ref<HTMLButtonElement | null>(null)
+
+// 抽屜開啟後把焦點移入第一個操作（關閉鈕），讓鍵盤使用者不會停留在已被隔離的背景。
+watch(() => props.isMobile && props.isSidebarOpen, async open => {
+  if (!open) return
+  await nextTick()
+  closeButton.value?.focus()
+}, { immediate: true })
+
+/**
+ * 手機抽屜是 modal：Escape 關閉，Tab／Shift+Tab 在抽屜內循環。
+ * 背景已由 MainLayout 設為 inert，這裡只需處理頭尾循環，避免焦點跑到瀏覽器介面。
+ */
+function handleDrawerKeydown(event: KeyboardEvent) {
+  if (!props.isMobile || !props.isSidebarOpen || !drawer.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('close')
+    return
+  }
+  if (event.key !== 'Tab') return
+  const focusables = [...drawer.value.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')]
+  const first = focusables[0]
+  const last = focusables.at(-1)
+  if (!first || !last) return
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 /** 點擊手機導覽項目後關閉 Drawer，桌面與平板維持原狀態。 */
 function handleNavClick() {
   if (props.isMobile) {
@@ -102,6 +138,11 @@ function goToSettings() {
 
   <!-- Sidebar -->
   <aside
+    :id="isMobile ? 'mobile-navigation' : undefined"
+    ref="drawer"
+    :role="isMobile ? 'dialog' : undefined"
+    :aria-modal="isMobile ? 'true' : undefined"
+    :aria-label="isMobile ? '主選單' : undefined"
     :class="[
       'h-screen bg-bg-sidebar flex flex-col shrink-0 transition-all duration-200',
       isMobile
@@ -110,6 +151,7 @@ function goToSettings() {
           ? 'w-16'
           : 'w-60',
     ]"
+    @keydown="handleDrawerKeydown"
   >
     <!-- Brand -->
     <div
@@ -138,6 +180,16 @@ function goToSettings() {
       >
         <PanelLeftOpen v-if="isCollapsed" class="w-[18px] h-[18px]" />
         <PanelLeftClose v-else class="w-[18px] h-[18px]" />
+      </button>
+      <button
+        v-if="isMobile"
+        ref="closeButton"
+        type="button"
+        aria-label="關閉選單"
+        class="ml-auto inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-text-on-dark-muted hover:bg-bg-sidebar-raised hover:text-text-on-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring transition-colors cursor-pointer"
+        @click="emit('close')"
+      >
+        <X class="w-[18px] h-[18px]" />
       </button>
     </div>
 

@@ -44,7 +44,8 @@ const rows = computed(() => (props.data.labels ?? []).map((label, index) => ({
 </script>
 
 <template>
-  <figure class="m-0">
+  <!-- 寬度受外層容器限制，讓圖表在窄版縮放；資料表另以可聚焦區域捲動而非撐寬頁面。 -->
+  <figure class="m-0 min-w-0 max-w-full">
     <slot :chart-a11y="chartA11y" />
     <details class="mt-3 text-xs text-text-secondary">
       <summary class="cursor-pointer w-fit rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">

@@ -230,7 +230,7 @@ const categoryChartOptions = computed(() => ({
   maintainAspectRatio: false,
   plugins: {
     legend: {
-      position: 'right' as const,
+      position: 'bottom' as const,
       labels: { color: chartColors.value.text, padding: 12 },
     },
     tooltip: {
@@ -340,25 +340,31 @@ function selectCategory(item: CategoryDistribution) {
 </script>
 
 <template>
-  <div class="space-y-6 p-6">
-    <div class="flex items-center justify-between">
-      <div>
+  <div class="space-y-6 p-4 sm:p-6">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div class="min-w-0">
         <h1 class="text-xl font-bold text-text-primary">報表分析</h1>
         <p class="text-sm text-text-secondary mt-0.5">財務數據視覺化 · Reports</p>
       </div>
-      <div class="flex items-center gap-3">
-        <div v-if="activeTab === 'trend' || activeTab === 'category'" class="flex items-center gap-2">
+      <!-- 日期欄位依容器寬度換行，窄版各佔一半而非把整列推出畫面。 -->
+      <div v-if="activeTab === 'trend' || activeTab === 'category'" class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-end">
+        <div class="flex min-w-0 flex-col gap-1">
+          <label for="report-start-date" class="text-xs font-medium text-text-secondary">起日</label>
           <input
+            id="report-start-date"
             v-model="startDate"
             type="date"
-            class="px-3 py-1.5 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring"
+            class="w-full min-w-0 px-3 py-1.5 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring"
             @change="validateDateRange"
           />
-          <span class="text-text-secondary text-sm">~</span>
+        </div>
+        <div class="flex min-w-0 flex-col gap-1">
+          <label for="report-end-date" class="text-xs font-medium text-text-secondary">迄日</label>
           <input
+            id="report-end-date"
             v-model="endDate"
             type="date"
-            class="px-3 py-1.5 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring"
+            class="w-full min-w-0 px-3 py-1.5 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring"
             @change="validateDateRange"
           />
         </div>
@@ -443,13 +449,14 @@ function selectCategory(item: CategoryDistribution) {
           :retry="categoryQuery.retry"
         >
           <h2 class="text-base font-semibold text-text-primary mb-4">支出類別分布</h2>
-          <div class="flex gap-8">
-            <ChartFigure v-slot="{ chartA11y }" class="w-[400px] flex-shrink-0" label="支出類別分布" category-label="類別" :data="categoryChartData">
-              <div class="h-[360px]">
+          <!-- 容器放不下「圖表 + 清單最小寬度」時自然換行為上下排列，不以裁切隱藏溢位。 -->
+          <div class="flex flex-wrap gap-x-8 gap-y-4">
+            <ChartFigure v-slot="{ chartA11y }" class="min-w-0 w-full max-w-[400px] grow basis-[400px]" label="支出類別分布" category-label="類別" :data="categoryChartData">
+              <div class="h-[280px] sm:h-[360px]">
                 <Doughnut v-bind="chartA11y" :data="categoryChartData" :options="categoryChartOptions" />
               </div>
             </ChartFigure>
-            <div class="flex-1 space-y-1.5 overflow-y-auto max-h-[360px]">
+            <div class="min-w-0 grow-[999] basis-64 space-y-1.5 sm:max-h-[360px] sm:overflow-y-auto">
               <button
                 v-for="item in categoryData"
                 :key="item.categoryId"
@@ -462,10 +469,10 @@ function selectCategory(item: CategoryDistribution) {
                   :style="{ backgroundColor: item.color || chartColors.info }"
                 />
                 <div class="flex-1 min-w-0">
-                  <div class="text-sm font-medium text-text-primary truncate">{{ item.categoryName }}</div>
+                  <div class="text-sm font-medium text-text-primary wrap-anywhere">{{ item.categoryName }}</div>
                   <div class="text-xs text-text-secondary">{{ item.percentage.toFixed(1) }}%</div>
                 </div>
-                <div class="text-sm font-medium text-text-primary">{{ formatMoney(item.total) }}</div>
+                <div class="max-w-[55%] text-right text-sm font-medium tabular-nums text-text-primary wrap-anywhere">{{ formatMoney(item.total) }}</div>
               </button>
             </div>
           </div>
@@ -528,7 +535,7 @@ function selectCategory(item: CategoryDistribution) {
             </p>
           </Card>
         </div>
-        <div class="grid grid-cols-2 gap-6">
+        <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
           <Card>
             <h3 class="text-sm font-semibold text-text-primary mb-3">銀行帳戶</h3>
             <table v-if="netWorthData?.bankAccounts.length" class="w-full text-sm">

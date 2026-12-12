@@ -179,26 +179,30 @@ function formatDateMMDD(d: string): string {
         <p class="text-sm text-text-secondary">追蹤您的提款、支出與信用卡交易，隨時掌握財務狀態。</p>
       </div>
       <div class="flex items-center gap-2">
-        <div class="flex items-center gap-1 bg-bg-card border border-border-subtle rounded-lg px-3 py-2">
+        <!-- 月份按鈕維持至少 44 × 44 的觸控區，外框改由按鈕本身撐高而非額外內距。 -->
+        <div class="flex items-center bg-bg-card border border-border-subtle rounded-lg">
           <button
+            type="button"
             aria-label="上一個月"
-            class="p-0.5 text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="loading"
             @click="goPrev"
           >
             <Icon name="ChevronLeft" :size="16" />
           </button>
           <button
+            type="button"
             aria-label="回到當月"
-            class="text-xs font-medium text-text-primary px-2 cursor-pointer disabled:opacity-50"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring text-xs font-medium text-text-primary px-2 cursor-pointer disabled:opacity-50"
             :disabled="isCurrentMonth"
             @click="goCurrent"
           >
             {{ year }}/{{ String(month).padStart(2, '0') }}
           </button>
           <button
+            type="button"
             aria-label="下一個月"
-            class="p-0.5 text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="isCurrentMonth || loading"
             @click="goNext"
           >
@@ -206,7 +210,8 @@ function formatDateMMDD(d: string): string {
           </button>
         </div>
         <button
-          class="flex items-center gap-1.5 bg-bg-card border border-border-subtle rounded-lg px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-raised cursor-pointer"
+          type="button"
+          class="flex min-h-11 items-center gap-1.5 bg-bg-card border border-border-subtle rounded-lg px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-raised cursor-pointer"
           @click="router.push('/reports')"
         >
           <Icon name="ChartColumn" :size="15" class="text-text-secondary" />
