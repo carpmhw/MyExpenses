@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, api } from '../../api'
-import type { Withdrawal, Transaction, Installment, DashboardSummary } from '../../types'
+import type { Withdrawal, Transaction, Installment, DashboardSummary, CreditCardBill } from '../../types'
 import Icon from '../../components/ui/Icon.vue'
 import QueryState from '../../components/ui/QueryState.vue'
 import UnreadSummaryCard from '../../components/summaries/UnreadSummaryCard.vue'
@@ -10,6 +10,9 @@ import { formatCurrency, formatMoney } from '../../utils/format'
 import { formatDateOnly, getSystemDateParts } from '../../utils/timezone'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
+import { requestQuickEntry } from '../../composables/useQuickEntry'
+import { dashboardBlockKeys, useWorkspacePreferences, type DashboardBlock } from '../../composables/useWorkspacePreferences'
+import { describeDueDate } from '../../utils/dateRange'
 
 const router = useRouter()
 const timeZone = useTimeZone()
@@ -63,18 +66,60 @@ const summaryQuery = useAsyncQuery<DashboardSummary>({
 const withdrawalsQuery = useAsyncQuery<{ items: Withdrawal[] }>({
   key: () => ['dashboard-withdrawals', year.value, month.value],
   query: ({ signal }) => api.withdrawals.list({ page: 1, startDate: startDate.value, endDate: endDate.value, pageSize: 50 }, { signal }),
-  isEmpty: result => result.items.length === 0,
 })
 const expensesQuery = useAsyncQuery<{ items: Transaction[] }>({
   key: () => ['dashboard-expenses', year.value, month.value],
   query: ({ signal }) => api.transactions.list({ page: 1, startDate: startDate.value, endDate: endDate.value, type: 'Expense', pageSize: 50 }, { signal }),
-  isEmpty: result => result.items.length === 0,
 })
 const installmentsQuery = useAsyncQuery<{ items: Installment[] }>({
   key: () => ['dashboard-installments', year.value, month.value],
   query: ({ signal }) => api.installments.list({ page: 1, status: 'Active', pageSize: 50 }, { signal }),
-  isEmpty: result => result.items.length === 0,
 })
+// 近期應繳獨立查詢未繳帳單，不從近期交易推估；與月份無關，因此不隨月份切換重查。
+const billsQuery = useAsyncQuery<CreditCardBill[]>({
+  key: () => ['dashboard-upcoming-bills'],
+  query: ({ signal }) => api.creditCardBills.list({ isPaid: false }, { signal }),
+  isEmpty: result => result.length === 0,
+})
+// 依截止日取最近三筆（含已逾期），只用於提醒，不加入本期信用卡應繳合計。
+const upcomingBills = computed(() => [...(billsQuery.data.value ?? [])]
+  .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+  .slice(0, 3))
+
+const { preferences, update: updatePreferences } = useWorkspacePreferences()
+const blockLabels: Record<DashboardBlock, string> = { upcomingBills: '近期應繳', activity: '近期活動', summary: '摘要列' }
+const visibleBlocks = computed(() => preferences.dashboardOrder.filter(block => !preferences.hiddenDashboardBlocks.includes(block)))
+const customizeOpen = ref(false)
+
+/**
+ * 以上移／下移調整區塊順序並保存；只改變呈現順序，統計仍來自完整查詢。
+ * 移動後把焦點留在同一區塊的同一個按鈕（若已到邊界則換到另一方向），讓鍵盤可連續調整。
+ */
+async function moveBlock(block: DashboardBlock, offset: -1 | 1): Promise<void> {
+  const order = [...preferences.dashboardOrder]
+  const index = order.indexOf(block)
+  const target = index + offset
+  if (target < 0 || target >= order.length) return
+  ;[order[index], order[target]] = [order[target], order[index]]
+  updatePreferences({ dashboardOrder: order })
+  await nextTick()
+  const direction = offset < 0 ? 'up' : 'down'
+  const fallback = offset < 0 ? 'down' : 'up'
+  const button = document.getElementById(`dashboard-move-${direction}-${block}`) as HTMLButtonElement | null
+  const focusTarget = button && !button.disabled ? button : document.getElementById(`dashboard-move-${fallback}-${block}`)
+  focusTarget?.focus()
+}
+
+/** 顯示或隱藏區塊並保存。 */
+function setBlockVisible(block: DashboardBlock, visible: boolean): void {
+  const hidden = preferences.hiddenDashboardBlocks.filter(item => item !== block)
+  updatePreferences({ hiddenDashboardBlocks: visible ? hidden : [...hidden, block] })
+}
+
+/** 還原預設順序並重新顯示全部區塊。 */
+function restoreBlocks(): void {
+  updatePreferences({ dashboardOrder: [...dashboardBlockKeys], hiddenDashboardBlocks: [] })
+}
 
 const dashboardSummary = computed(() => summaryQuery.data.value ?? null)
 const withdrawals = computed(() => withdrawalsQuery.data.value?.items ?? [])
@@ -169,36 +214,34 @@ function formatDateMMDD(d: string): string {
     <!-- Header -->
     <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
       <div class="space-y-1">
-        <div class="flex items-center gap-2">
-          <h1 class="text-xl font-bold text-text-primary">財務總覽</h1>
-          <div class="flex items-center gap-1.5 bg-bg-card border border-border-default rounded-md px-2.5 py-1">
-            <Icon name="Calendar" :size="13" class="text-text-secondary" />
-            <span class="text-xs text-text-secondary">{{ year }} 年 {{ month }} 月</span>
-          </div>
-        </div>
+        <h1 class="text-xl font-bold text-text-primary">財務總覽</h1>
         <p class="text-sm text-text-secondary">追蹤您的提款、支出與信用卡交易，隨時掌握財務狀態。</p>
       </div>
-      <div class="flex items-center gap-2">
-        <div class="flex items-center gap-1 bg-bg-card border border-border-subtle rounded-lg px-3 py-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <!-- 月份按鈕維持至少 44 × 44 的觸控區，外框改由按鈕本身撐高而非額外內距。 -->
+        <div class="flex items-center bg-bg-card border border-border-subtle rounded-lg">
           <button
+            type="button"
             aria-label="上一個月"
-            class="p-0.5 text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="loading"
             @click="goPrev"
           >
             <Icon name="ChevronLeft" :size="16" />
           </button>
           <button
+            type="button"
             aria-label="回到當月"
-            class="text-xs font-medium text-text-primary px-2 cursor-pointer disabled:opacity-50"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring text-xs font-medium text-text-primary px-2 cursor-pointer disabled:opacity-50"
             :disabled="isCurrentMonth"
             @click="goCurrent"
           >
             {{ year }}/{{ String(month).padStart(2, '0') }}
           </button>
           <button
+            type="button"
             aria-label="下一個月"
-            class="p-0.5 text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring text-text-secondary hover:text-text-primary cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
             :disabled="isCurrentMonth || loading"
             @click="goNext"
           >
@@ -206,14 +249,67 @@ function formatDateMMDD(d: string): string {
           </button>
         </div>
         <button
-          class="flex items-center gap-1.5 bg-bg-card border border-border-subtle rounded-lg px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-raised cursor-pointer"
+          type="button"
+          class="flex min-h-11 items-center gap-1.5 bg-bg-card border border-border-subtle rounded-lg px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-raised cursor-pointer"
           @click="router.push('/reports')"
         >
           <Icon name="ChartColumn" :size="15" class="text-text-secondary" />
           查看報表
         </button>
+        <button
+          type="button"
+          aria-controls="dashboard-customize"
+          :aria-expanded="customizeOpen"
+          class="flex min-h-11 items-center gap-1.5 bg-bg-card border border-border-subtle rounded-lg px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          @click="customizeOpen = !customizeOpen"
+        >
+          <Icon name="Settings" :size="15" class="text-text-secondary" />
+          自訂總覽
+        </button>
       </div>
     </div>
+
+    <!-- 自訂區塊：月份、可支配餘額與未讀報告固定顯示；其餘區塊可用按鈕上下移動與顯示開關，全程可用鍵盤操作。 -->
+    <section v-if="customizeOpen" id="dashboard-customize" aria-labelledby="dashboard-customize-heading" class="rounded-xl border border-border-default bg-bg-card p-4">
+      <h2 id="dashboard-customize-heading" class="text-sm font-semibold text-text-primary">自訂總覽區塊</h2>
+      <p class="mt-1 text-xs text-text-secondary">只影響這個瀏覽器的顯示，統計數字不會依可見區塊重新計算。</p>
+      <ol class="mt-3 space-y-2">
+        <li v-for="(block, index) in preferences.dashboardOrder" :key="block" class="flex flex-wrap items-center gap-2">
+          <label class="flex min-h-11 flex-1 cursor-pointer items-center gap-2 text-sm text-text-primary">
+            <input
+              type="checkbox"
+              class="h-4 w-4 accent-accent-primary"
+              :checked="!preferences.hiddenDashboardBlocks.includes(block)"
+              @change="setBlockVisible(block, ($event.target as HTMLInputElement).checked)"
+            />
+            顯示{{ blockLabels[block] }}
+          </label>
+          <button
+            :id="`dashboard-move-up-${block}`"
+            type="button"
+            :aria-label="`上移 ${blockLabels[block]}`"
+            :disabled="index === 0"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-raised disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            @click="moveBlock(block, -1)"
+          >
+            <Icon name="ArrowUp" :size="16" />
+          </button>
+          <button
+            :id="`dashboard-move-down-${block}`"
+            type="button"
+            :aria-label="`下移 ${blockLabels[block]}`"
+            :disabled="index === preferences.dashboardOrder.length - 1"
+            class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-raised disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+            @click="moveBlock(block, 1)"
+          >
+            <Icon name="ArrowDown" :size="16" />
+          </button>
+        </li>
+      </ol>
+      <div class="mt-3 flex justify-end">
+        <button type="button" class="min-h-11 rounded-lg px-3 text-sm font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" @click="restoreBlocks">還原預設</button>
+      </div>
+    </section>
 
     <!-- 置於載入狀態之外：未讀報告查詢與下方各區塊互不影響。 -->
     <UnreadSummaryCard />
@@ -266,15 +362,6 @@ function formatDateMMDD(d: string): string {
               </div>
             </div>
           </div>
-          <div class="flex gap-2.5">
-            <button
-              class="inline-flex items-center gap-1.5 bg-accent-primary hover:bg-accent-primary-hover text-text-on-accent text-xs font-semibold rounded-lg px-3.5 py-2 cursor-pointer"
-              @click="router.push('/reports')"
-            >
-              <Icon name="FileText" :size="14" />
-              查看報表
-            </button>
-          </div>
         </div>
         <div data-testid="dashboard-hero-details" class="flex w-full flex-col justify-center gap-2.5 px-7 pb-7 md:w-[280px] md:px-0 md:pb-0 md:pr-6">
           <div class="flex items-center gap-3">
@@ -308,8 +395,43 @@ function formatDateMMDD(d: string): string {
         </div>
       </QueryState>
 
-      <!-- Cards Row -->
-      <div class="dashboard-activity-grid grid grid-cols-1 gap-5 xl:grid-cols-[340px_minmax(0,0.8fr)_minmax(0,1.2fr)]">
+      <!-- 可配置區塊依本機偏好排序與隱藏；初始全部顯示。 -->
+      <template v-for="block in visibleBlocks" :key="block">
+        <!-- 近期應繳：獨立查詢未繳帳單，失敗時顯示錯誤與重試，不會誤報為沒有欠款。 -->
+        <section v-if="block === 'upcomingBills'" data-testid="dashboard-block-upcomingBills" aria-labelledby="dashboard-upcoming-heading" class="rounded-2xl border border-border-subtle bg-bg-card p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="dashboard-upcoming-heading" class="text-base font-semibold text-text-primary">近期應繳</h2>
+            <router-link to="/installments" class="inline-flex min-h-11 items-center text-xs font-medium text-accent-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring rounded">前往信用卡交易</router-link>
+          </div>
+          <p class="text-xs text-text-tertiary">依截止日列出最近三筆未繳帳單；截止日可能落在其他月份，未計入本期信用卡應繳。</p>
+          <div class="mt-3">
+            <QueryState
+              :status="billsQuery.status.value"
+              :error-message="queryErrorMessage(billsQuery.error.value)"
+              empty-message="目前沒有未繳帳單"
+              :last-success-at="billsQuery.lastSuccessAt.value"
+              :retry="billsQuery.retry"
+            >
+              <ul class="divide-y divide-border-subtle">
+                <li v-for="bill in upcomingBills" :key="bill.id" data-testid="dashboard-upcoming-bill" class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5">
+                  <span class="min-w-0 flex-1 text-sm text-text-primary">{{ bill.card?.bankName }} ({{ bill.card?.lastFourDigits }})</span>
+                  <span class="text-sm tabular-nums text-text-secondary">{{ formatDateOnly(bill.dueDate) }}</span>
+                  <span
+                    class="text-xs font-medium"
+                    :class="{
+                      'text-color-expense-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'overdue',
+                      'text-color-warning-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'soon',
+                      'text-text-secondary': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'normal',
+                    }"
+                  >{{ describeDueDate(bill.dueDate, timeZone.getToday()).text }}</span>
+                  <span class="text-right text-sm font-semibold tabular-nums text-text-primary">{{ formatMoney(bill.totalAmount) }}</span>
+                </li>
+              </ul>
+            </QueryState>
+          </div>
+        </section>
+        <!-- 三張活動卡視為整組，維持既有欄寬與列數。 -->
+        <div v-else-if="block === 'activity'" data-testid="dashboard-block-activity" class="dashboard-activity-grid grid grid-cols-1 gap-5 xl:grid-cols-[340px_minmax(0,0.8fr)_minmax(0,1.2fr)]">
         <!-- Withdraw Card -->
         <div data-testid="dashboard-activity-card" class="dashboard-activity-card min-w-0 bg-bg-card rounded-2xl border border-border-subtle overflow-hidden flex flex-col">
           <QueryState
@@ -354,7 +476,8 @@ function formatDateMMDD(d: string): string {
             v-if="recentWithdrawals.length === 0"
             class="px-5 py-6 text-center text-xs text-text-tertiary border-t border-border-subtle"
           >
-            尚無提款記錄
+            <p>尚無提款記錄</p>
+            <button type="button" class="mt-2 inline-flex min-h-11 items-center rounded-lg px-3 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" @click.stop="requestQuickEntry(router, 'withdrawal')">新增提款</button>
           </div>
           </QueryState>
         </div>
@@ -407,7 +530,8 @@ function formatDateMMDD(d: string): string {
             v-if="recentExpenses.length === 0"
             class="px-5 py-6 text-center text-xs text-text-tertiary border-t border-border-subtle"
           >
-            尚無支出記錄
+            <p>尚無支出記錄</p>
+            <button type="button" class="mt-2 inline-flex min-h-11 items-center rounded-lg px-3 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" @click.stop="requestQuickEntry(router, 'Expense')">新增支出</button>
           </div>
           </QueryState>
         </div>
@@ -492,14 +616,15 @@ function formatDateMMDD(d: string): string {
             v-if="recentInstallments.length === 0"
             class="px-5 py-6 text-center text-xs text-text-tertiary border-t border-border-subtle"
           >
-            尚無信用卡交易記錄
+            <p>尚無信用卡交易記錄</p>
+            <button type="button" class="mt-2 inline-flex min-h-11 items-center rounded-lg px-3 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" @click.stop="requestQuickEntry(router, 'creditCard')">新增信用卡消費</button>
           </div>
           </QueryState>
         </div>
       </div>
 
-      <!-- Complete-period summary footer -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <!-- Complete-period summary footer -->
+        <div v-else-if="block === 'summary'" data-testid="dashboard-block-summary" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div class="bg-bg-card rounded-xl border border-border-subtle px-4 py-3">
           <div class="flex items-center gap-2">
             <Icon name="TrendingDown" :size="15" class="text-color-income-text" />
@@ -535,6 +660,7 @@ function formatDateMMDD(d: string): string {
           <p class="text-[11px] text-text-tertiary">{{ dashboardSummary ? dashboardSummary.installmentDuePaymentCount : '—' }} 筆未繳應付款</p>
         </div>
       </div>
+      </template>
 
     </template>
   </div>

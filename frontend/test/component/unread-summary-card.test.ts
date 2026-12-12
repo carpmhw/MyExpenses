@@ -29,6 +29,7 @@ async function mountDashboard(unread: () => Response, markRead = () => new Respo
     const url = String(input)
     if (url.endsWith('/read')) return markRead()
     if (url.endsWith('/period-summaries/unread')) return unread()
+    if (url.includes('/credit-card-bills')) return jsonResponse([])
     if (url.includes('/dashboard-summary')) return jsonResponse({
       totalWithdrawals: 0, withdrawalCount: 0, totalExpenses: 0, expenseCount: 0, disposableBalance: 0,
       installmentDueAmount: 0, installmentDuePaymentCount: 0, activeInstallmentCount: 0,

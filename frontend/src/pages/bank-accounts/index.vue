@@ -15,6 +15,7 @@ import { CURRENCY_OPTIONS } from '../../utils/currency'
 import { createBankAccountForm, hasCurrencyChanged, type BankAccountForm } from '../../utils/bankAccount'
 import { createLatestRequestGuard } from '../../utils/latestRequest'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useTransactionDefaults } from '../../composables/useTransactionDefaults'
 
@@ -36,6 +37,7 @@ const listError = ref<string | null>(null)
 const pagination = usePagination(1, 15)
 
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<BankAccountListItem | null>(null)
 const form = ref<BankAccountForm>(createBankAccountForm())
 
@@ -122,6 +124,7 @@ async function fetchList() {
 
 // 開啟新增帳戶表單並重設為 TWD 預設幣別。
 function openCreate() {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = null
   form.value = createBankAccountForm()
   modalOpen.value = true
@@ -129,6 +132,7 @@ function openCreate() {
 
 // 開啟編輯表單並回填帳戶原幣資料。
 function openEdit(item: BankAccountListItem) {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = item
   form.value = createBankAccountForm(item)
   modalOpen.value = true

@@ -5,8 +5,10 @@
     <meta name="color-scheme" content="light dark" />
     <script>
       // 防止配色閃爍：在 CSS 與 Vue 載入前套用已保存的覆寫（'darkMode'，與 useDarkMode 共用），否則跟隨系統。
+      // 'true'／'false' 為固定選擇（含設定頁明確固定），缺少代表跟隨系統；儲存被停用時直接跟隨系統。
       (function () {
-        var stored = localStorage.getItem('darkMode');
+        var stored = null;
+        try { stored = localStorage.getItem('darkMode'); } catch (error) { stored = null; }
         if (stored !== null) {
           document.querySelector('meta[name="color-scheme"]').content = stored === 'true' ? 'dark' : 'light';
         }
@@ -16,7 +18,7 @@
       })();
     </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>MyExpenses</title>
   </head>
   <body>

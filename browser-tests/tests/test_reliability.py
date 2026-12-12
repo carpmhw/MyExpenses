@@ -95,7 +95,7 @@ def test_dashboard_partial_failure(mocked_page: Page) -> None:
     mocked_page.route("**/api/installments**", installments_failure)
     mocked_page.goto("/dashboard")
 
-    expect(mocked_page.get_by_text("提款合計")).to_be_visible()
+    expect(mocked_page.get_by_text("提款合計", exact=True)).to_be_visible()
     expect(mocked_page.get_by_role("alert")).to_contain_text("Credit card transactions unavailable")
 
 
@@ -198,7 +198,7 @@ def _wait_dashboard_layout_data(page: Page, context: dict[str, Any]) -> None:
     expect(page.get_by_text("1 期（一次付清）", exact=True), message).to_be_visible()
     activity_cards = page.get_by_test_id("dashboard-activity-card")
     expect(activity_cards, message).to_have_count(3)
-    for index, amount in enumerate(("$500,000,000.00", "$500,000,000.00", "$123,456,789.00")):
+    for index, amount in enumerate(("NT$ 500,000,000", "NT$ 500,000,000", "NT$ 123,456,789")):
         card = activity_cards.nth(index)
         expect(card, message).to_be_visible()
         expect(card.get_by_test_id("dashboard-activity-header"), message).to_be_visible()
@@ -208,7 +208,7 @@ def _wait_dashboard_layout_data(page: Page, context: dict[str, Any]) -> None:
         expect(header_amount, message).to_have_text(amount)
         expect(card.locator("div.cursor-pointer"), message).to_have_count(1)
     withdrawal_row = activity_cards.nth(0).locator("div.cursor-pointer")
-    expect(withdrawal_row.get_by_text("$500,000,000.00", exact=True), message).to_be_visible()
+    expect(withdrawal_row.get_by_text("NT$ 500,000,000", exact=True), message).to_be_visible()
     expense_row = activity_cards.nth(1).locator("div.cursor-pointer")
     expect(expense_row.get_by_text("NT$ 500,000,000", exact=True), message).to_be_visible()
     credit_card = activity_cards.nth(2)
@@ -341,7 +341,7 @@ def _collect_dashboard_layout_metrics(page: Page, context: dict[str, Any]) -> di
             const creditHeaderNonSummaryCells = [...creditTableHeader?.children ?? []].filter(child => child.textContent?.trim() !== '項目 / 摘要').map(box);
             const creditNonSummaryCells = [...creditRow?.children ?? []].filter(child => child !== creditSummary).map(box);
             const withdrawalRow = cards[0]?.querySelector('div.cursor-pointer');
-            const withdrawalAmount = cards[0]?.querySelector('[data-testid="dashboard-withdrawal-amount"]') ?? [...withdrawalRow?.querySelectorAll('span') ?? []].find(span => span.textContent?.trim() === '$500,000,000.00');
+            const withdrawalAmount = cards[0]?.querySelector('[data-testid="dashboard-withdrawal-amount"]') ?? [...withdrawalRow?.querySelectorAll('span') ?? []].find(span => span.textContent?.trim() === 'NT$ 500,000,000');
             const withdrawalRowCells = [...withdrawalRow?.children ?? []].map(box);
             const expenseRow = cards[1]?.querySelector('div.cursor-pointer');
             const expenseDescription = expenseRow?.querySelector('p.truncate');
@@ -1034,7 +1034,7 @@ def test_explicit_payment_state(mocked_page: Page) -> None:
     mocked_page.route("**/api/installments/7", get_installment)
     mocked_page.route("**/api/installments/7/payments/71", mark_payment)
     mocked_page.goto("/installments")
-    mocked_page.get_by_role("button", name="檢視時程").click()
+    mocked_page.get_by_role("button", name="檢視 測試分期 的付款時程").click()
     mocked_page.get_by_role("button", name="標記已繳").click()
     mocked_page.get_by_role("button", name="確認").click()
 
@@ -1043,18 +1043,19 @@ def test_explicit_payment_state(mocked_page: Page) -> None:
     assert paid_request["paidDate"]
 
 
-# 驗證交易表單能以鍵盤完成基本輸入，並提供可程式化的標籤、錯誤與狀態。
+# 驗證交易表單能以鍵盤完成基本輸入（新增以金額優先），並提供可程式化的標籤、錯誤與狀態。
 def test_transaction_entry_keyboard_and_accessibility(mocked_page: Page) -> None:
     mocked_page.route("**/api/categories**", _ordinary_entry_options)
     mocked_page.route("**/api/payment-methods**", _ordinary_entry_options)
     mocked_page.goto("/expenses")
-    mocked_page.get_by_role("button", name=re.compile("新增")).first.click()
+    mocked_page.get_by_role("button", name="+ 新增", exact=True).click()
 
     form = mocked_page.locator("form").last
-    expect(form.locator("#transaction-date")).to_be_focused()
+    expect(form.locator("#transaction-amount")).to_be_focused()
+    expect(form.locator('label[for="transaction-amount"]')).to_have_text("金額")
     expect(form.locator('label[for="transaction-date"]')).to_have_text("交易日期")
-    form.locator("#transaction-type").focus()
-    expect(form.locator("#transaction-type")).to_be_focused()
+    mocked_page.keyboard.press("Tab")
+    expect(form.locator("#transaction-type-expense")).to_be_focused()
 
     form.get_by_role("button", name="建立支出").press("Enter")
     expect(form.get_by_role("alert")).to_contain_text("請修正表單中的錯誤")
@@ -1099,7 +1100,7 @@ def test_transaction_entry_excludes_credit_card_path(mocked_page: Page) -> None:
     mocked_page.route("**/api/payment-methods**", ordinary_options_with_credit_card)
     mocked_page.route("**/api/credit-cards**", unexpected_credit_card_request)
     mocked_page.goto("/expenses")
-    mocked_page.get_by_role("button", name=re.compile("新增")).first.click()
+    mocked_page.get_by_role("button", name="+ 新增", exact=True).click()
 
     form = mocked_page.locator("form").last
     expect(form.locator("#transaction-payment-method option").filter(has_text="信用卡")).to_have_count(0)
@@ -1115,7 +1116,7 @@ def test_transaction_entry_mobile_layout(mocked_page: Page) -> None:
     mocked_page.route("**/api/categories**", _ordinary_entry_options)
     mocked_page.route("**/api/payment-methods**", _ordinary_entry_options)
     mocked_page.goto("/expenses")
-    mocked_page.get_by_role("button", name=re.compile("新增")).first.click()
+    mocked_page.get_by_role("button", name="+ 新增", exact=True).click()
 
     dialog = mocked_page.get_by_role("dialog")
     expect(dialog).to_be_visible()

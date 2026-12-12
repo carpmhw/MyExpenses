@@ -3,12 +3,34 @@ import { ref, onMounted, onUnmounted } from 'vue'
 /** localStorage 鍵；'true'／'false' 代表使用者覆寫，缺少代表跟隨系統。與 index.html 的防閃爍 script 共用。 */
 const STORAGE_KEY = 'darkMode'
 
-const isDark = ref(false)
+export type ThemePreference = 'light' | 'dark' | 'system'
 
-/** 讀取使用者的深色模式覆寫；回傳 null 代表跟隨系統偏好。 */
+const isDark = ref(false)
+const preference = ref<ThemePreference>('system')
+/** 儲存無法使用時保留在記憶體的覆寫，讓當次切換仍然生效。 */
+let memoryOverride: boolean | null = null
+const storageAvailable = ref(true)
+
+/** 讀取使用者的深色模式覆寫；回傳 null 代表跟隨系統偏好。儲存被停用時改讀記憶體值。 */
 function readOverride(): boolean | null {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  return stored === null ? null : stored === 'true'
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    return stored === null ? null : stored === 'true'
+  } catch {
+    return memoryOverride
+  }
+}
+
+/** 寫入或移除覆寫；失敗時改存記憶體並標示本次不會保存。 */
+function writeOverride(value: boolean | null): void {
+  memoryOverride = value
+  try {
+    if (value === null) localStorage.removeItem(STORAGE_KEY)
+    else localStorage.setItem(STORAGE_KEY, String(value))
+    storageAvailable.value = true
+  } catch {
+    storageAvailable.value = false
+  }
 }
 
 /**
@@ -17,6 +39,7 @@ function readOverride(): boolean | null {
  */
 function applyScheme(override: boolean | null, systemDark: boolean) {
   isDark.value = override ?? systemDark
+  preference.value = override === null ? 'system' : override ? 'dark' : 'light'
   document.documentElement.classList.toggle('dark', isDark.value)
   document.querySelector('meta[name="color-scheme"]')?.setAttribute(
     'content',
@@ -25,9 +48,10 @@ function applyScheme(override: boolean | null, systemDark: boolean) {
 }
 
 /**
- * 深色模式 composable：預設跟隨系統偏好，toggle 時只在與系統不同時保存覆寫，
- * 切回與系統相同的配色則移除覆寫，恢復跟隨系統；並同步其他分頁的變更。
- * 提供 reactive `isDark` 與 `toggle()`。
+ * 深色模式 composable：預設跟隨系統偏好。
+ * 快捷 toggle 只在與系統不同時保存覆寫、相同則移除（恢復跟隨）；
+ * 設定頁的 setPreference 則是明確選擇：固定淺色／深色即使與系統相同也保存，選「跟隨系統」才移除。
+ * 同步系統偏好與其他分頁的變更。
  */
 export function useDarkMode() {
   let mediaQuery: MediaQueryList | null = null
@@ -46,12 +70,14 @@ export function useDarkMode() {
   function toggle() {
     const systemDark = mediaQuery?.matches ?? false
     const target = !isDark.value
-    if (target === systemDark) {
-      localStorage.removeItem(STORAGE_KEY)
-    } else {
-      localStorage.setItem(STORAGE_KEY, String(target))
-    }
+    writeOverride(target === systemDark ? null : target)
     applyScheme(readOverride(), systemDark)
+  }
+
+  /** 設定頁的明確選擇：light／dark 一律保存，system 移除覆寫並立即採用系統偏好。 */
+  function setPreference(next: ThemePreference) {
+    writeOverride(next === 'system' ? null : next === 'dark')
+    applyScheme(readOverride(), mediaQuery?.matches ?? false)
   }
 
   onMounted(() => {
@@ -66,5 +92,5 @@ export function useDarkMode() {
     window.removeEventListener('storage', handleStorage)
   })
 
-  return { isDark, toggle }
+  return { isDark, preference, storageAvailable, toggle, setPreference }
 }

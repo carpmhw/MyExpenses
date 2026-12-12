@@ -38,12 +38,12 @@ const emit = defineEmits<{
           {{ description || '確定要執行此操作嗎？' }}
         </AlertDialogDescription>
         <div class="mt-6 flex justify-end gap-3">
-          <AlertDialogCancel class="px-4 py-2 text-sm font-medium text-text-secondary bg-transparent border border-border-strong rounded-lg hover:bg-bg-control-hover cursor-pointer transition-colors">
+          <AlertDialogCancel class="min-h-11 px-4 py-2 text-sm font-medium text-text-secondary bg-transparent border border-border-strong rounded-lg hover:bg-bg-control-hover cursor-pointer transition-colors">
             取消
           </AlertDialogCancel>
           <AlertDialogAction
             :class="[
-              'px-4 py-2 text-sm font-medium rounded-lg cursor-pointer transition-colors',
+              'min-h-11 px-4 py-2 text-sm font-medium rounded-lg cursor-pointer transition-colors',
               variant === 'warning'
                 ? 'bg-color-warning-action text-color-warning-action-text hover:bg-color-warning-action/90'
                 : variant === 'info'

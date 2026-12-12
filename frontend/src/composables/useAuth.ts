@@ -1,6 +1,8 @@
 import { computed, ref } from 'vue'
 import type { User } from '../types'
 import { api, configureApiSession } from '../api'
+import { clearQueryHistory } from './useRouteQueryState'
+import { clearPrivacyMode } from './usePrivacyMode'
 
 export type AuthState = 'unknown' | 'authenticated' | 'guest'
 
@@ -25,6 +27,9 @@ function clearLocalSession(): void {
   user.value = null
   authState.value = 'guest'
   if (typeof localStorage !== 'undefined') localStorage.removeItem('authToken')
+  // 查詢條件屬於此工作階段，登出或失效後不得被下一位登入者沿用。
+  clearQueryHistory()
+  clearPrivacyMode()
 }
 
 // Expires only the session represented by the token that initiated the failing request.

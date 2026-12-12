@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { provide, onMounted, watch } from 'vue'
+import { provide, onMounted, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import MainLayout from './layouts/MainLayout.vue'
 import ToastContainer from './components/ui/ToastContainer.vue'
@@ -7,6 +7,8 @@ import { useToast } from './composables/useToast'
 import { useDarkMode } from './composables/useDarkMode'
 import { useAuth } from './composables/useAuth'
 import { useTimeZone } from './composables/useTimeZone'
+import { useWorkspacePreferences } from './composables/useWorkspacePreferences'
+import { amountsHidden } from './composables/usePrivacyMode'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,6 +20,17 @@ provide('timeZone', timeZone)
 
 const darkMode = useDarkMode()
 provide('darkMode', darkMode)
+
+// 密度設在根元素，讓透過 portal 掛在 body 的對話框也套用相同間距。
+const { preferences } = useWorkspacePreferences()
+watchEffect(() => {
+  document.documentElement.dataset.density = preferences.density
+})
+
+// 開啟金額遮蔽時清掉既有通知，避免先前產生、可能含金額的提示仍留在畫面上。
+watch(amountsHidden, hidden => {
+  if (hidden) toast.clear()
+})
 
 // Loads authentication and system time zone state before authenticated pages render.
 async function initializeApplication(): Promise<void> {

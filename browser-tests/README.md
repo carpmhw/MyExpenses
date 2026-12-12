@@ -20,7 +20,7 @@ npm run test:e2e
 
 Vite 以 `--strictPort` 啟動。若 `5199` 已被任何程序占用，測試會明確失敗，不會自動換到 `5200` 或重用既有服務。啟動成功必須同時滿足本次程序輸出的 Local URL、程序仍存活，以及 `/login` 回應 HTTP 200。
 
-涵蓋 Dashboard partial failure、中斷請求 recovery、分期付款 target state、分期消費 uncertain retry 與期間切換。
+涵蓋 Dashboard partial failure、中斷請求 recovery、分期付款 target state、分期消費 uncertain retry 與期間切換，以及手機交易首屏、報表窄版重排、觸控目標、提示對比與行動抽屜鍵盤操作（`test_mobile_finance_layout.py`）。
 
 ## Lifecycle Tests
 

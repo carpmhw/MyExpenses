@@ -31,6 +31,9 @@ export type TransactionFormCommand =
 
 export type TransactionFormErrors = Record<string, string>
 
+/** 送出後的意圖：close 為儲存後關閉，continue 為成功後開啟下一份同類草稿（僅限一般新增）。 */
+export type TransactionSubmitIntent = 'close' | 'continue'
+
 export interface TransactionCommandResult {
   values: TransactionFormValues
   errors: TransactionFormErrors
@@ -69,6 +72,40 @@ export function createTransactionFormFromItem(item: Transaction): TransactionFor
     description: item.description || '',
     notes: item.notes || '',
     paymentMethodId: item.paymentMethodId,
+  }
+}
+
+/**
+ * 以白名單把既有一般交易轉成新增草稿：只帶類型、金額、項目、備註與仍有效的類別／支付方式，
+ * 日期改為今天；不帶原識別、信用卡支付或分期關聯，失效選項清空並回傳需重選的提示。
+ */
+export function createTransactionCopy(
+  item: Transaction,
+  today: string,
+  categories: Category[],
+  paymentMethods: PaymentMethod[],
+): { values: TransactionFormValues; notices: string[] } {
+  const notices: string[] = []
+  const category = categories.find(candidate => candidate.id === item.categoryId && candidate.type === item.type)
+  if (!category) notices.push('原類別已無法使用，請重新選擇。')
+  let paymentMethodId: number | null = null
+  if (item.paymentMethodId !== null) {
+    const paymentMethod = paymentMethods.find(candidate => candidate.id === item.paymentMethodId)
+    const historicalCreditCard = isCreditCardPaymentMethod(paymentMethod ?? item.paymentMethod ?? undefined)
+    if (paymentMethod && !historicalCreditCard) paymentMethodId = paymentMethod.id
+    else notices.push(historicalCreditCard ? '原支付方式不適用一般交易，請重新選擇。' : '原支付方式已無法使用，請重新選擇。')
+  }
+  return {
+    values: {
+      type: item.type,
+      amount: item.amount,
+      date: today,
+      categoryId: category?.id ?? null,
+      description: item.description || '',
+      notes: item.notes || '',
+      paymentMethodId,
+    },
+    notices,
   }
 }
 

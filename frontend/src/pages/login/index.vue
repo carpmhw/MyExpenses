@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { nextTick, ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { resolvePostLoginPath } from '../../router'
 import { ApiError, api } from '../../api'
 import { useAuth } from '../../composables/useAuth'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuth()
 
 type Mode = 'loading' | 'register' | 'login' | 'verify-2fa'
@@ -42,7 +44,7 @@ onMounted(async () => {
   try {
     const status = await auth.initialize()
     if (status.authenticated && status.user) {
-      router.push('/dashboard')
+      router.push(resolvePostLoginPath(route.query.redirect))
     } else {
       mode.value = auth.hasUsers.value ? 'login' : 'register'
     }
@@ -80,7 +82,7 @@ async function handleRegister() {
     if (res.token && res.user) {
       bootstrapSecret.value = ''
       auth.setAuth(res.token, res.user)
-      router.push('/dashboard')
+      router.push(resolvePostLoginPath(route.query.redirect))
     }
   } catch (e) {
     error.value = e instanceof ApiError ? e.userMessage : '註冊失敗'
@@ -105,7 +107,7 @@ async function handleLogin() {
       void focusVerificationInput()
     } else if (res.token && res.user) {
       auth.setAuth(res.token, res.user)
-      router.push('/dashboard')
+      router.push(resolvePostLoginPath(route.query.redirect))
     }
   } catch (e) {
     error.value = e instanceof ApiError ? e.userMessage : '登入失敗'
@@ -126,7 +128,7 @@ async function handleVerify2fa() {
     })
     if (res.token && res.user) {
       auth.setAuth(res.token, res.user)
-      router.push('/dashboard')
+      router.push(resolvePostLoginPath(route.query.redirect))
     }
   } catch (e) {
     error.value = e instanceof ApiError ? e.userMessage : '驗證失敗'
@@ -147,7 +149,7 @@ async function handleRecoveryLogin() {
     })
     if (res.token && res.user) {
       auth.setAuth(res.token, res.user)
-      router.push('/dashboard')
+      router.push(resolvePostLoginPath(route.query.redirect))
     }
   } catch (e) {
     error.value = e instanceof ApiError ? e.userMessage : '備用碼無效'

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, inject } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, isRequestCancelled } from '../../api'
 import type { Withdrawal, BankAccount, WithdrawalListResponse } from '../../types'
 import Card from '../../components/ui/Card.vue'
@@ -12,18 +11,22 @@ import Input from '../../components/ui/Input.vue'
 import Select from '../../components/ui/Select.vue'
 import Icon from '../../components/ui/Icon.vue'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { formatCurrency } from '../../utils/format'
-import { addCalendarDays, getCurrentMonthRange } from '../../utils/timezone'
+import { getCurrentMonthRange } from '../../utils/timezone'
+import { validateDateRange, type DateRange } from '../../utils/dateRange'
+import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
+import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useFormDefault } from '../../composables/useFormDefault'
+import { useQuickEntryTarget } from '../../composables/useQuickEntry'
 import { createLatestRequestGuard } from '../../utils/latestRequest'
 
 const toast = inject<{ success: (m: string) => void; error: (m: string) => void }>('toast')!
 const timeZone = useTimeZone()
 
-const route = useRoute()
-const router = useRouter()
 const pagination = usePagination(1, 15)
 
 const bankAccounts = ref<BankAccount[]>([])
@@ -32,8 +35,25 @@ const bankAccountError = ref<string | null>(null)
 const bankAccountGuard = createLatestRequestGuard()
 const saving = ref(false)
 
-const startDate = ref((route.query.startDate as string) || getDefaultStartDate())
-const endDate = ref((route.query.endDate as string) || getDefaultEndDate())
+// 日期與頁碼與網址同步；明確網址優先，其次本工作階段最近條件，最後為本月預設。
+const { startDate, endDate, reset: resetQueryState } = useRouteQueryState({
+  scope: 'withdrawals',
+  page: pagination.page,
+  fields: {
+    startDate: queryFields.date(getDefaultStartDate),
+    endDate: queryFields.date(getDefaultEndDate),
+  },
+  sanitize: values => validateDateRange({ start: values.startDate, end: values.endDate }, 1)
+    ? { startDate: getDefaultStartDate(), endDate: getDefaultEndDate() }
+    : values,
+  isReady: (): boolean => withdrawalQuery.status.value === 'success' || withdrawalQuery.status.value === 'empty',
+})
+
+// 套用日期控制送出的完整區間，起迄一起更新只觸發一次查詢。
+function applyDateRange(range: DateRange) {
+  startDate.value = range.start
+  endDate.value = range.end
+}
 
 const withdrawalQuery = useAsyncQuery<WithdrawalListResponse>({
   key: () => ['withdrawals', pagination.page.value, pagination.pageSize.value, startDate.value, endDate.value],
@@ -54,29 +74,8 @@ watch(() => withdrawalQuery.data.value?.total, total => {
 })
 
 
-// 驗證提款查詢日期順序與最長一年範圍。
-function validateDateRange() {
-  const s = startDate.value
-  const e = endDate.value
-  if (!s || !e) return
-
-  const start = new Date(s)
-  const end = new Date(e)
-
-  if (end < start) {
-    toast.error('迄日不能小於起日')
-    endDate.value = startDate.value
-    return
-  }
-
-  const diffDays = Math.ceil((end.getTime() - start.getTime()) / 86400000)
-  if (diffDays > 365) {
-    toast.error('日期區間不可超過 1 年')
-    endDate.value = addCalendarDays(startDate.value, 365)
-  }
-}
-
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<Withdrawal | null>(null)
 const form = ref({
   amount: 0,
@@ -141,29 +140,19 @@ const formErrors = computed(() => {
   return errs
 })
 
-// 取得系統時區目前月份的第一天。
+// 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultStartDate() {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).start
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).start
 }
 
-// 取得系統時區目前月份的最後一天。
+// 預設迄日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultEndDate() {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).end
-}
-
-// 將目前日期與分頁條件同步到 route query string。
-function syncQueryString() {
-  router.replace({
-    query: {
-      ...(startDate.value ? { startDate: startDate.value } : {}),
-      ...(endDate.value ? { endDate: endDate.value } : {}),
-      ...(pagination.page.value > 1 ? { page: String(pagination.page.value) } : {}),
-    },
-  })
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
 // 建立空白的新增提款表單，再安全載入伺服器固定預設。
 function openCreate() {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = null
   form.value = {
     amount: 0,
@@ -177,6 +166,7 @@ function openCreate() {
 
 // 保留歷史帳戶的可見選項，再將指定提款資料帶入編輯表單。
 function openEdit(item: Withdrawal) {
+  if (!guardAmountEdit(toast.error)) return
   formDefault.close()
   if (item.bankAccount?.id === item.bankAccountId && !bankAccounts.value.some(account => account.id === item.bankAccountId)) {
     bankAccounts.value.push(item.bankAccount)
@@ -267,18 +257,11 @@ async function refreshAfterMutation(): Promise<void> {
   }
 }
 
-watch([startDate, endDate], () => {
-  pagination.reset()
-  syncQueryString()
-})
-
-watch(() => pagination.page.value, () => {
-  syncQueryString()
-})
-
 onMounted(async () => {
   await fetchBankAccounts()
 })
+
+useQuickEntryTarget(['withdrawal'], () => openCreate())
 </script>
 
 <template>
@@ -344,22 +327,19 @@ onMounted(async () => {
     </div>
 
     <Card>
-      <div class="flex flex-wrap items-center gap-3 mb-4">
-        <span class="text-sm font-medium text-text-primary">日期</span>
-        <input
-          v-model="startDate"
-          type="date"
-          @change="validateDateRange"
-           class="px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
+      <div class="mb-4 flex flex-wrap items-end gap-3">
+        <DateRangeFilter
+          id-prefix="withdrawal"
+          :start="startDate"
+          :end="endDate"
+          :today="timeZone.getToday()"
+          @change="applyDateRange"
         />
-        <span class="text-text-secondary">~</span>
-        <input
-          v-model="endDate"
-          type="date"
-          @change="validateDateRange"
-           class="px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-        />
-        <span class="text-xs text-text-tertiary">（最多 1 年）</span>
+        <button
+          type="button"
+          class="min-h-11 rounded-lg px-3 text-sm font-medium text-accent-primary cursor-pointer hover:bg-bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          @click="resetQueryState"
+        >清除條件</button>
       </div>
 
       <DataTable caption="提款紀錄"

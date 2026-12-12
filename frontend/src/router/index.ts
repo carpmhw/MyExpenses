@@ -1,10 +1,13 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import type { LocationQueryValue } from 'vue-router'
 import { useAuth } from '../composables/useAuth'
+import { useWorkspacePreferences } from '../composables/useWorkspacePreferences'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', redirect: '/dashboard' },
+    // 根路徑依使用者的啟動頁偏好導向；偏好在讀取時已限制於既有可導覽頁面。
+    { path: '/', redirect: () => useWorkspacePreferences().preferences.startPage },
     {
       path: '/login',
       name: 'login',
@@ -120,14 +123,28 @@ const router = createRouter({
   ],
 })
 
+/**
+ * 登入後的目的地：明確的返回網址優先，但只接受站內、需登入且存在的路由，
+ * 避免開放式轉址；沒有或無效時進入使用者的啟動頁。
+ */
+export function resolvePostLoginPath(redirect: LocationQueryValue | LocationQueryValue[] | undefined): string {
+  const startPage = useWorkspacePreferences().preferences.startPage
+  if (typeof redirect !== 'string' || !redirect.startsWith('/') || redirect.startsWith('//')) return startPage
+  const target = router.resolve(redirect)
+  const known = target.matched.length > 0 && target.name !== 'not-found' && !target.meta.public
+  return known ? target.fullPath : startPage
+}
+
 // Waits for shared auth initialization before allowing public or protected navigation.
 router.beforeEach(async (to) => {
   const auth = useAuth()
   await auth.initialize()
   if (to.meta.public) {
-    return auth.isAuthenticated.value && to.name === 'login' ? '/dashboard' : true
+    return auth.isAuthenticated.value && to.name === 'login' ? resolvePostLoginPath(to.query.redirect) : true
   }
-  return auth.isAuthenticated.value ? true : '/login'
+  if (auth.isAuthenticated.value) return true
+  // 保留原本要去的深連結，登入後回到該頁而不是啟動頁。
+  return to.fullPath === '/' ? '/login' : { path: '/login', query: { redirect: to.fullPath } }
 })
 
 export default router

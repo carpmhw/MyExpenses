@@ -55,8 +55,8 @@ describe('snapshot detail stored exchange rates', () => {
 
     expect(wrapper.text()).toContain('保存匯率')
     expect(wrapper.find('table').text()).toContain('1 TWD = 0.031 USD')
-    expect(wrapper.find('table').text()).toContain('$12,345.00')
+    expect(wrapper.find('table').text()).toContain('NT$ 12,345')
     expect(wrapper.find('article').text()).toContain('1 TWD = 0.031 USD')
-    expect(wrapper.find('article').text()).toContain('$12,345.00')
+    expect(wrapper.find('article').text()).toContain('NT$ 12,345')
   })
 })

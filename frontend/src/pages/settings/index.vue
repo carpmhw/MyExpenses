@@ -8,6 +8,7 @@ import { useTimeZone } from '../../composables/useTimeZone'
 import { copyTextToClipboard } from '../../utils/clipboard'
 import QRCode from 'qrcode'
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue'
+import DisplayPreferencesSection from '../../components/settings/DisplayPreferencesSection.vue'
 
 const router = useRouter()
 const auth = useAuth()
@@ -302,6 +303,8 @@ watch(() => timeZone.timeZoneId.value, value => {
 <template>
   <div class="p-6 max-w-2xl mx-auto space-y-6">
     <h1 class="text-2xl font-bold text-text-primary">使用者設定</h1>
+
+    <DisplayPreferencesSection />
 
     <section class="bg-bg-card rounded-xl p-6 shadow-sm border border-border-default space-y-4">
       <h2 class="text-lg font-semibold text-text-primary">個人資料</h2>

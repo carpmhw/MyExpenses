@@ -1,8 +1,9 @@
 import { mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
 import Sidebar from '../../src/layouts/Sidebar.vue'
+import { useWorkspacePreferences } from '../../src/composables/useWorkspacePreferences'
 import { createFetchMock, jsonResponse } from '../support/deferred'
 
 /** 讓出一個 macrotask，使 mock 回應與後續的畫面更新完成後再斷言。 */
@@ -46,7 +47,7 @@ describe('Sidebar responsive presentation', () => {
 
     expect(wrapper.get('aside').classes()).toContain('w-60')
     expect(wrapper.text()).toContain('MyExpenses')
-    expect(wrapper.text()).toContain('主選單')
+    expect(wrapper.text()).toContain('日常記帳')
     expect(wrapper.text()).toContain('儀表板')
     wrapper.unmount()
   })
@@ -78,7 +79,7 @@ describe('Sidebar responsive presentation', () => {
 
     expect(wrapper.get('aside').classes()).toContain('w-64')
     expect(wrapper.text()).toContain('MyExpenses')
-    expect(wrapper.text()).toContain('主選單')
+    expect(wrapper.text()).toContain('日常記帳')
     expect(wrapper.find('button[aria-label="收合側邊欄"]').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="展開側邊欄"]').exists()).toBe(false)
     wrapper.unmount()
@@ -86,8 +87,8 @@ describe('Sidebar responsive presentation', () => {
 
   it('retains every navigation icon and hides compact-only text and section headings', async () => {
     const labels = [
-      '儀表板', '提款紀錄', '交易明細', '信用卡交易', '報表分析', '總結報告', '財務快照', '業務排程',
-      '分類管理', '支付方式管理', '使用者設定', '股票', '銀行帳戶', '信用卡',
+      '儀表板', '交易明細', '提款紀錄', '信用卡交易', '銀行帳戶', '信用卡管理', '股票', '財務快照',
+      '報表分析', '總結報告', '業務排程', '分類管理', '支付方式管理', '使用者設定',
     ]
     const { wrapper } = await mountSidebar({ isCollapsed: true })
 
@@ -98,9 +99,9 @@ describe('Sidebar responsive presentation', () => {
       expect(link.attributes('aria-label')).toBe(label)
       expect(link.find('svg').exists()).toBe(true)
     })
-    expect(wrapper.text()).not.toContain('主選單')
-    expect(wrapper.text()).not.toContain('基本資料')
-    expect(wrapper.text()).not.toContain('帳戶')
+    expect(wrapper.text()).not.toContain('日常記帳')
+    expect(wrapper.text()).not.toContain('資產管理')
+    expect(wrapper.text()).not.toContain('系統管理')
     expect(wrapper.text()).not.toContain('匯率計算機')
     expect(wrapper.text()).not.toContain('深色模式')
     wrapper.unmount()
@@ -195,5 +196,63 @@ describe('Sidebar unread period summary dot', () => {
 
     expect(wrapper.get('a[href="/summaries"]').classes()).toContain('bg-bg-sidebar-active')
     wrapper.unmount()
+  })
+})
+
+describe('Sidebar task groups', () => {
+  beforeEach(() => mockUnreadCount(0))
+  afterEach(() => useWorkspacePreferences().reset())
+
+  it('groups destinations into daily entry, assets, analysis and system administration', async () => {
+    const { wrapper } = await mountSidebar({ isCollapsed: false })
+    const headers = wrapper.findAll('nav button[aria-expanded]')
+    expect(headers.map(header => header.text())).toEqual(['日常記帳', '資產管理', '分析報告', '系統管理'])
+    expect(wrapper.get('#nav-group-1').text()).toContain('信用卡管理')
+    expect(wrapper.get('#nav-group-0').text()).toContain('信用卡交易')
+    wrapper.unmount()
+  })
+
+  it('remembers a collapsed group across reloads without touching the desktop sidebar preference', async () => {
+    const first = await mountSidebar({ isCollapsed: false })
+    await first.wrapper.findAll('nav button[aria-expanded]')[2].trigger('click')
+    expect(first.wrapper.findAll('nav button[aria-expanded]')[2].attributes('aria-expanded')).toBe('false')
+    expect(first.wrapper.get('#nav-group-2').attributes('style')).toContain('display: none')
+    first.wrapper.unmount()
+
+    useWorkspacePreferences().reload()
+    const second = await mountSidebar({ isCollapsed: false })
+    expect(second.wrapper.findAll('nav button[aria-expanded]')[2].attributes('aria-expanded')).toBe('false')
+    expect(localStorage.getItem('myexpenses.sidebar.collapsed')).toBeNull()
+    second.wrapper.unmount()
+  })
+
+  it('keeps the group of the current route visible and shows hidden unread reports on its title', async () => {
+    mockUnreadCount(2)
+    useWorkspacePreferences().update({ collapsedNavGroups: ['分析報告'] })
+    const { wrapper, router } = await mountSidebar({ isCollapsed: false })
+    await flush()
+
+    const analysis = wrapper.findAll('nav button[aria-expanded]')[2]
+    expect(analysis.attributes('aria-expanded')).toBe('false')
+    expect(analysis.attributes('aria-label')).toBe('分析報告（有未讀報告）')
+
+    await router.push('/reports')
+    await nextTick()
+    expect(analysis.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('#nav-group-2').attributes('style') ?? '').not.toContain('display: none')
+    expect(analysis.attributes('aria-label')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('offers a named text menu only on the tablet rail and keeps quick entry', async () => {
+    const tablet = await mountSidebar({ isTablet: true })
+    expect(tablet.wrapper.find('button[aria-label="開啟文字導覽"]').exists()).toBe(true)
+    expect(tablet.wrapper.find('button[aria-label="快速新增"]').exists()).toBe(true)
+    expect(tablet.wrapper.get('aside').classes()).toContain('w-16')
+    tablet.wrapper.unmount()
+
+    const desktop = await mountSidebar({ isCollapsed: false })
+    expect(desktop.wrapper.find('button[aria-label="開啟文字導覽"]').exists()).toBe(false)
+    desktop.wrapper.unmount()
   })
 })

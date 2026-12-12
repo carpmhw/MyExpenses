@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { formatMoney } from '../../utils/format'
+import { amountsHidden } from '../../composables/usePrivacyMode'
 
 /** 與 Chart.js 共用的最小資料形狀：每個 label 對應各資料集同位置的數值，null 代表缺值。 */
 interface ChartFigureData {
@@ -44,7 +45,14 @@ const rows = computed(() => (props.data.labels ?? []).map((label, index) => ({
 </script>
 
 <template>
-  <figure class="m-0">
+  <!-- 寬度受外層容器限制，讓圖表在窄版縮放；資料表另以可聚焦區域捲動而非撐寬頁面。 -->
+  <!-- 金額遮蔽時無法逐點遮蔽圖形比例，因此卸下圖表與替代資料表，只顯示遮蔽說明。 -->
+  <figure v-if="amountsHidden" class="m-0 min-w-0 max-w-full">
+    <p role="note" class="rounded-lg border border-dashed border-border-strong px-4 py-8 text-center text-sm text-text-secondary">
+      {{ label }}：金額已隱藏，解除遮蔽後顯示圖表與資料表。
+    </p>
+  </figure>
+  <figure v-else class="m-0 min-w-0 max-w-full">
     <slot :chart-a11y="chartA11y" />
     <details class="mt-3 text-xs text-text-secondary">
       <summary class="cursor-pointer w-fit rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring">

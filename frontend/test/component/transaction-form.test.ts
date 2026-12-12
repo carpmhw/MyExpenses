@@ -74,6 +74,31 @@ async function openTransactionForm(configure?: () => void) {
   return { wrapper, dialog: dialog as HTMLElement }
 }
 
+// 以收支切換鈕改選交易類型，模擬使用者點選。
+async function chooseType(root: ParentNode, type: 'Income' | 'Expense'): Promise<void> {
+  root.querySelector<HTMLInputElement>(`#transaction-type-${type === 'Income' ? 'income' : 'expense'}`)!.click()
+  await flushPromises()
+}
+
+// 列出表單內可聚焦控制的 id，用於驗證 DOM（閱讀與鍵盤）順序。
+function controlIds(root: ParentNode): string[] {
+  return [...root.querySelectorAll<HTMLElement>('form input, form select, form textarea')].map(control => control.id)
+}
+
+const editingTransaction = {
+  id: 42,
+  type: 'Expense' as const,
+  amount: 300,
+  date: '2026-08-03',
+  description: '舊交易',
+  notes: '舊備註',
+  categoryId: 1,
+  paymentMethodId: 11,
+  createdAt: '',
+  category: { id: 1, name: '餐飲', type: 'Expense' as const, icon: '', color: '', sortOrder: 1 },
+  paymentMethod: null,
+}
+
 // 填入一般支出所需的最小有效欄位。
 function fillOrdinaryExpense(dialog: HTMLElement): void {
   const amount = dialog.querySelector<HTMLInputElement>('#transaction-amount')!
@@ -90,13 +115,49 @@ describe('transaction form interaction contract', () => {
     vi.restoreAllMocks()
   })
 
-  it('places the date control first and focuses it when a new form opens', async () => {
+  it('places the amount first and focuses it when a new form opens, with today as the default date', async () => {
     const { wrapper, dialog } = await openTransactionForm()
 
-    const formControls = [...dialog.querySelectorAll('form input, form select, form textarea, form button')]
-    expect(formControls[0]?.getAttribute('type')).toBe('date')
-    expect(document.activeElement).toBe(formControls[0])
+    const ids = controlIds(dialog).filter(id => id && !id.startsWith('transaction-shortcut'))
+    expect(ids.slice(0, 6)).toEqual([
+      'transaction-amount',
+      'transaction-type-expense',
+      'transaction-type-income',
+      'transaction-description',
+      'transaction-category',
+      'transaction-payment-method',
+    ])
+    expect(ids.indexOf('transaction-date')).toBeGreaterThan(ids.indexOf('transaction-payment-method'))
+    expect(document.activeElement?.id).toBe('transaction-amount')
+    expect(dialog.querySelector<HTMLInputElement>('#transaction-date')?.value).toBe(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date()))
     wrapper.unmount()
+  })
+
+  it('keeps the date first and focused when editing an existing transaction', async () => {
+    const form = mount(TransactionForm, {
+      attachTo: document.body,
+      props: {
+        initialValue: { type: 'Expense', amount: 300, date: '2026-08-03', categoryId: 1, description: '舊交易', notes: '舊備註', paymentMethodId: 11 },
+        categories: [editingTransaction.category],
+        paymentMethods: [{ id: 11, name: '現金', systemCode: 'cash', icon: '', sortOrder: 1, color: '' }],
+        editing: editingTransaction,
+      },
+    })
+    await flushPromises()
+
+    expect(controlIds(form.element).filter(id => id && !id.startsWith('transaction-shortcut'))).toEqual([
+      'transaction-date',
+      'transaction-type-expense',
+      'transaction-type-income',
+      'transaction-amount',
+      'transaction-category',
+      'transaction-description',
+      'transaction-payment-method',
+      'transaction-notes',
+    ])
+    expect(document.activeElement?.id).toBe('transaction-date')
+    expect(form.findAll('button').map(button => button.text())).not.toContain('儲存並繼續')
+    form.unmount()
   })
 
   it('does not show required-field errors before the owner interacts or submits', async () => {
@@ -111,12 +172,7 @@ describe('transaction form interaction contract', () => {
   it('clears an expense category when expense becomes income', async () => {
     const { wrapper, dialog } = await openTransactionForm()
 
-    const type = dialog.querySelector<HTMLSelectElement>('#transaction-type')
-    expect(type).not.toBeNull()
-
-    type!.value = 'Income'
-    type!.dispatchEvent(new Event('change'))
-    await flushPromises()
+    await chooseType(dialog, 'Income')
 
     expect(dialog.querySelector<HTMLSelectElement>('#transaction-category')?.value).toBe('')
     expect(dialog.querySelector<HTMLSelectElement>('#transaction-payment-method')?.value).toBe('')
@@ -129,6 +185,8 @@ describe('transaction form interaction contract', () => {
     const date = dialog.querySelector<HTMLInputElement>('#transaction-date')!
     const amount = dialog.querySelector<HTMLInputElement>('#transaction-amount')!
     const description = dialog.querySelector<HTMLInputElement>('#transaction-description')!
+    dialog.querySelector<HTMLButtonElement>('button[aria-controls="transaction-notes-panel"]')!.click()
+    await flushPromises()
     const notes = dialog.querySelector<HTMLInputElement>('#transaction-notes')!
     date.value = '2026-08-01'
     date.dispatchEvent(new Event('input'))
@@ -139,10 +197,7 @@ describe('transaction form interaction contract', () => {
     notes.value = '測試備註'
     notes.dispatchEvent(new Event('input'))
 
-    const type = dialog.querySelector<HTMLSelectElement>('#transaction-type')!
-    type.value = 'Income'
-    type.dispatchEvent(new Event('change'))
-    await flushPromises()
+    await chooseType(dialog, 'Income')
 
     expect(date.value).toBe('2026-08-01')
     expect(amount.value).toBe('1280')
@@ -235,10 +290,7 @@ describe('transaction form interaction contract', () => {
 
   it('does not offer credit-card payment to an income transaction', async () => {
     const { wrapper, dialog } = await openTransactionForm()
-    const type = dialog.querySelector<HTMLSelectElement>('#transaction-type')!
-    type.value = 'Income'
-    type.dispatchEvent(new Event('change'))
-    await flushPromises()
+    await chooseType(dialog, 'Income')
 
     const paymentOptions = [...dialog.querySelectorAll<HTMLSelectElement>('#transaction-payment-method option')]
       .map(option => option.textContent)
@@ -294,14 +346,14 @@ describe('transaction form interaction contract', () => {
     const paymentMethod = form.element.querySelector<HTMLInputElement>('#transaction-payment-method')
     expect(paymentMethod?.readOnly).toBe(true)
     expect(paymentMethod?.value).toBe('信用卡')
-    expect(form.element.querySelector<HTMLSelectElement>('#transaction-type')?.disabled).toBe(true)
+    expect(form.element.querySelector<HTMLInputElement>('#transaction-type-income')?.disabled).toBe(true)
     await form.trigger('submit')
     await flushPromises()
 
     expect(update).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'update',
       data: expect.objectContaining({ paymentMethodId: 10 }),
-    }))
+    }), 'close')
     form.unmount()
   })
 
@@ -344,7 +396,7 @@ describe('transaction form interaction contract', () => {
     await form.trigger('submit')
     await flushPromises()
 
-    expect(update).toHaveBeenCalledWith(expect.objectContaining({ kind: 'update', id: 42 }))
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ kind: 'update', id: 42 }), 'close')
     expect(update.mock.calls[0][0].kind).toBe('update')
     form.unmount()
   })

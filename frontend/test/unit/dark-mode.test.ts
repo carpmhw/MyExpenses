@@ -105,4 +105,66 @@ describe('useDarkMode', () => {
     expect(metaContent()).toBe('dark')
     wrapper.unmount()
   })
+
+  /** 設定頁明確固定與系統相同的顏色時仍保存，之後系統切換也不改變。 */
+  it('stores an explicit fixed preference even when it matches the system', () => {
+    const system = stubSystemScheme(false)
+    const { wrapper, api } = mountDarkMode()
+
+    api.setPreference('light')
+    expect(localStorage.getItem('darkMode')).toBe('false')
+    expect(api.preference.value).toBe('light')
+    expect(metaContent()).toBe('light')
+    system.changeTo(true)
+    expect(api.isDark.value).toBe(false)
+    wrapper.unmount()
+  })
+
+  /** 從固定深色回到跟隨系統：移除覆寫、立即採用系統偏好並持續跟隨。 */
+  it('returns from a fixed dark choice to following the system', () => {
+    const system = stubSystemScheme(false)
+    localStorage.setItem('darkMode', 'true')
+    const { wrapper, api } = mountDarkMode()
+    expect(api.isDark.value).toBe(true)
+    expect(api.preference.value).toBe('dark')
+
+    api.setPreference('system')
+    expect(localStorage.getItem('darkMode')).toBeNull()
+    expect(api.isDark.value).toBe(false)
+    expect(api.preference.value).toBe('system')
+    system.changeTo(true)
+    expect(api.isDark.value).toBe(true)
+    wrapper.unmount()
+  })
+
+  /** 舊版保存的固定淺色在系統為深色時仍採用原選擇，系統切換不覆寫。 */
+  it('keeps a legacy fixed light choice against an opposite system preference', () => {
+    const system = stubSystemScheme(true)
+    localStorage.setItem('darkMode', 'false')
+    const { wrapper, api } = mountDarkMode()
+    expect(api.isDark.value).toBe(false)
+    expect(api.preference.value).toBe('light')
+    system.changeTo(false)
+    system.changeTo(true)
+    expect(api.isDark.value).toBe(false)
+    expect(localStorage.getItem('darkMode')).toBe('false')
+    wrapper.unmount()
+  })
+
+  /** 儲存被停用時，選擇仍在本次生效並標示無法保存。 */
+  it('keeps the choice in memory when storage is unavailable', () => {
+    stubSystemScheme(false)
+    const { wrapper, api } = mountDarkMode()
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
+
+    api.setPreference('dark')
+    expect(setItem).toHaveBeenCalled()
+    expect(api.isDark.value).toBe(true)
+    expect(api.storageAvailable.value).toBe(false)
+    vi.restoreAllMocks()
+    api.setPreference('system')
+    expect(api.storageAvailable.value).toBe(true)
+    wrapper.unmount()
+  })
 })

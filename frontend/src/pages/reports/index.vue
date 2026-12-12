@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, inject, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../../api'
 import type { MonthlyTrend, CategoryDistribution, NetWorth, MonthlyForecast, NetWorthTrendPoint } from '../../types'
 import Card from '../../components/ui/Card.vue'
@@ -7,7 +8,11 @@ import QueryState from '../../components/ui/QueryState.vue'
 import ChartFigure from '../../components/ui/ChartFigure.vue'
 import { formatCurrency, formatMoney, formatShares } from '../../utils/format'
 import { formatStockInstrumentType } from '../../utils/stock'
-import { addCalendarDays, getCurrentYearRange } from '../../utils/timezone'
+import { getCurrentYearRange } from '../../utils/timezone'
+import { validateDateRange, type DateRange } from '../../utils/dateRange'
+import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
+import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { getThemeColor } from '../../utils/themeColor'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
@@ -24,7 +29,6 @@ import {
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, PointElement, LineElement, ArcElement, Title, Tooltip, Legend, Filler)
 
-const toast = inject<{ error: (m: string) => void }>('toast')!
 const timeZone = useTimeZone()
 
 // Converts an arbitrary query failure into a safe message for report cards.
@@ -32,21 +36,58 @@ function queryErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '載入資料失敗，請重試。'
 }
 
-// Returns the initial report start date in the configured application time zone.
+// 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為今年區間。
 function getDefaultStartDate(): string {
-  return getCurrentYearRange(new Date(), timeZone.timeZoneId.value).start
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentYearRange(new Date(), timeZone.timeZoneId.value)).start
 }
 
-// Returns the initial report end date in the configured application time zone.
+// 預設迄日：使用者設定了預設查詢期間時依偏好計算，否則為今年區間。
 function getDefaultEndDate(): string {
-  return getCurrentYearRange(new Date(), timeZone.timeZoneId.value).end
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentYearRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
-const activeTab = ref<'trend' | 'category' | 'stockOverview' | 'stockPerformance' | 'stockStructure' | 'marketRisk' | 'networth' | 'forecast'>('trend')
-const startDate = ref(getDefaultStartDate())
-const endDate = ref(getDefaultEndDate())
+const reportTabKeys = ['trend', 'category', 'stockOverview', 'stockPerformance', 'stockStructure', 'marketRisk', 'networth', 'forecast'] as const
+type ReportTab = typeof reportTabKeys[number]
+
+// 八個報表沿用原鍵，依收支、投資、資產與信用卡分組呈現；股票報表各自擁有期間，不受此頁日期影響。
+const reportTabGroups: { label: string; tabs: { key: ReportTab; label: string }[] }[] = [
+  { label: '收支', tabs: [{ key: 'trend', label: '收支趨勢' }, { key: 'category', label: '類別分布' }] },
+  { label: '投資', tabs: [
+    { key: 'stockOverview', label: '股票總覽' },
+    { key: 'stockPerformance', label: '投資績效' },
+    { key: 'stockStructure', label: '持股結構' },
+    { key: 'marketRisk', label: '市場風險' },
+  ] },
+  { label: '資產', tabs: [{ key: 'networth', label: '資產負債' }] },
+  { label: '信用卡', tabs: [{ key: 'forecast', label: '信用卡應繳預測' }] },
+]
+
+const router = useRouter()
+
+// 分頁、收支日期與選取類別寫入網址，讓追查明細後返回或直接開啟網址都能還原；無效分頁回到收支趨勢。
+const { tab: activeTab, startDate, endDate, categoryId: selectedCategoryId } = useRouteQueryState({
+  scope: 'reports',
+  fields: {
+    tab: queryFields.oneOf(reportTabKeys, 'trend'),
+    startDate: queryFields.date(getDefaultStartDate),
+    endDate: queryFields.date(getDefaultEndDate),
+    categoryId: queryFields.id(),
+  },
+  sanitize: values => validateDateRange({ start: values.startDate, end: values.endDate }, 1)
+    ? { ...values, startDate: getDefaultStartDate(), endDate: getDefaultEndDate() }
+    : values,
+  isReady: (): boolean => {
+    const query = activeTab.value === 'category' ? categoryQuery : activeTab.value === 'trend' ? trendQuery : null
+    return query === null || query.status.value === 'success' || query.status.value === 'empty'
+  },
+})
 const chartType = ref<'bar' | 'line'>('bar')
-const selectedCategory = ref<CategoryDistribution | null>(null)
+
+// 套用日期控制送出的完整區間，起迄一起更新只重新查詢一次。
+function applyDateRange(range: DateRange) {
+  startDate.value = range.start
+  endDate.value = range.end
+}
 
 const trendQuery = useAsyncQuery<MonthlyTrend[]>({
   key: () => ({ report: 'trend', dateStart: startDate.value, dateEnd: endDate.value }),
@@ -93,30 +134,14 @@ const categoryData = computed(() => categoryQuery.data.value ?? [])
 const netWorthData = computed(() => netWorthQuery.data.value ?? null)
 const netWorthTrend = computed(() => netWorthTrendQuery.data.value ?? [])
 const forecastData = computed(() => forecastQuery.data.value ?? [])
+// 選取只以類別識別保存；目前期間資料中不存在的類別不視為選取，因此不會出現錯誤的追查連結。
+const selectedCategory = computed(() => categoryData.value.find(item => item.categoryId === selectedCategoryId.value) ?? null)
 
 // 以報表回傳的基準幣別格式化資產負債金額。
 function formatNetWorthAmount(amount: number | null | undefined): string {
   return formatCurrency(amount, netWorthData.value?.baseCurrency ?? 'TWD')
 }
 
-// Validates the selected date range and keeps it within the supported report window.
-function validateDateRange() {
-  const s = startDate.value
-  const e = endDate.value
-  if (!s || !e) return
-  const start = new Date(s)
-  const end = new Date(e)
-  if (end < start) {
-    toast.error('迄日不能小於起日')
-    endDate.value = startDate.value
-    return
-  }
-  const diffDays = Math.ceil((end.getTime() - start.getTime()) / 86400000)
-  if (diffDays > 365) {
-    toast.error('日期區間不可超過 1 年')
-    endDate.value = addCalendarDays(startDate.value, 365)
-  }
-}
 
 const darkMode = inject<{ isDark: { value: boolean } }>('darkMode')!
 
@@ -155,7 +180,6 @@ function handleOverviewNavigate(target: 'stockPerformance' | 'stockStructure' | 
 }
 
 watch([startDate, endDate], () => {
-  validateDateRange()
   if (activeTab.value === 'trend') void trendQuery.refresh()
   if (activeTab.value === 'category') void categoryQuery.refresh()
 })
@@ -228,9 +252,14 @@ const categoryChartData = computed(() => ({
 const categoryChartOptions = computed(() => ({
   responsive: true,
   maintainAspectRatio: false,
+  // 點擊扇形與清單按鈕共用同一個選取；鍵盤使用者改由清單操作。
+  onClick: (_event: unknown, elements: { index: number }[]) => {
+    const item = elements[0] ? categoryData.value[elements[0].index] : undefined
+    if (item) selectCategory(item)
+  },
   plugins: {
     legend: {
-      position: 'right' as const,
+      position: 'bottom' as const,
       labels: { color: chartColors.value.text, padding: 12 },
     },
     tooltip: {
@@ -333,64 +362,65 @@ const netWorthTrendOptions = computed(() => ({
   },
 }))
 
-// Toggles the selected category without affecting the category query state.
+// 切換選取類別；圖表點擊與清單按鈕共用，選取寫入網址但不影響類別查詢本身。
 function selectCategory(item: CategoryDistribution) {
-  selectedCategory.value = selectedCategory.value?.categoryId === item.categoryId ? null : item
+  selectedCategoryId.value = selectedCategoryId.value === item.categoryId ? '' : item.categoryId
+}
+
+// 追查明細：以新的瀏覽紀錄進入一般交易第一頁，只帶支出、類別與本報表起迄日，不混入其他舊條件。
+function openRelatedTransactions() {
+  if (!selectedCategory.value) return
+  void router.push({
+    path: '/transactions',
+    query: { type: 'Expense', categoryId: String(selectedCategory.value.categoryId), startDate: startDate.value, endDate: endDate.value },
+  })
 }
 </script>
 
 <template>
-  <div class="space-y-6 p-6">
-    <div class="flex items-center justify-between">
-      <div>
+  <div class="space-y-6 p-4 sm:p-6">
+    <div class="flex flex-wrap items-end justify-between gap-3">
+      <div class="min-w-0">
         <h1 class="text-xl font-bold text-text-primary">報表分析</h1>
         <p class="text-sm text-text-secondary mt-0.5">財務數據視覺化 · Reports</p>
       </div>
-      <div class="flex items-center gap-3">
-        <div v-if="activeTab === 'trend' || activeTab === 'category'" class="flex items-center gap-2">
-          <input
-            v-model="startDate"
-            type="date"
-            class="px-3 py-1.5 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring"
-            @change="validateDateRange"
-          />
-          <span class="text-text-secondary text-sm">~</span>
-          <input
-            v-model="endDate"
-            type="date"
-            class="px-3 py-1.5 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring"
-            @change="validateDateRange"
-          />
-        </div>
-      </div>
+      <!-- 收支趨勢與類別分布共用的日期區間；窄版換行而非把整列推出畫面。 -->
+      <DateRangeFilter
+        v-if="activeTab === 'trend' || activeTab === 'category'"
+        class="w-full sm:w-auto"
+        id-prefix="report"
+        :start="startDate"
+        :end="endDate"
+        :today="timeZone.getToday()"
+        @change="applyDateRange"
+      />
     </div>
 
-    <div data-testid="report-tabs" role="tablist" aria-label="報表類型" class="flex max-w-full gap-1 overflow-x-auto whitespace-nowrap border-b border-border-default">
-      <button
-        v-for="tab in ([
-            { key: 'trend', label: '收支趨勢' },
-            { key: 'category', label: '類別分布' },
-            { key: 'stockOverview', label: '股票總覽' },
-            { key: 'stockPerformance', label: '投資績效' },
-            { key: 'stockStructure', label: '持股結構' },
-           { key: 'marketRisk', label: '市場風險' },
-           { key: 'networth', label: '資產負債' },
-          { key: 'forecast', label: '信用卡應繳預測' },
-        ] as const)"
-        :key="tab.key"
-        :id="`report-tab-${tab.key}`"
-        :data-testid="`report-tab-${tab.key}`"
-        role="tab"
-        :aria-selected="activeTab === tab.key"
-        :aria-controls="`report-panel-${tab.key}`"
-        class="shrink-0 px-4 py-2.5 text-sm font-medium transition-colors border-b-2 -mb-px cursor-pointer"
-        :class="activeTab === tab.key
-          ? 'border-accent-primary text-accent-primary'
-          : 'border-transparent text-text-secondary hover:text-text-primary'"
-        @click="activeTab = tab.key"
-      >
-        {{ tab.label }}
-      </button>
+    <!-- 八個報表依收支、投資、資產、信用卡分組；群組名稱只作視覺分隔，分頁本身維持單一 tablist 的鍵盤行為。 -->
+    <div data-testid="report-tabs" role="tablist" aria-label="報表類型" class="flex max-w-full items-end gap-1 overflow-x-auto whitespace-nowrap border-b border-border-default">
+      <template v-for="(group, groupIndex) in reportTabGroups" :key="group.label">
+        <span
+          aria-hidden="true"
+          :class="['shrink-0 self-center px-2 text-xs font-medium text-text-tertiary', groupIndex > 0 ? 'ml-2 border-l border-border-default pl-3' : '']"
+        >{{ group.label }}</span>
+        <button
+          v-for="tab in group.tabs"
+          :key="tab.key"
+          :id="`report-tab-${tab.key}`"
+          :data-testid="`report-tab-${tab.key}`"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === tab.key"
+          :aria-controls="`report-panel-${tab.key}`"
+          class="shrink-0 px-4 py-2.5 text-sm font-medium transition-colors border-b-2 -mb-px cursor-pointer"
+          :class="activeTab === tab.key
+            ? 'border-accent-primary text-accent-primary'
+            : 'border-transparent text-text-secondary hover:text-text-primary'"
+          @click="activeTab = tab.key"
+        >
+          {{ tab.label }}
+        </button>
+      </template>
     </div>
 
     <!-- 收支趨勢 -->
@@ -443,17 +473,20 @@ function selectCategory(item: CategoryDistribution) {
           :retry="categoryQuery.retry"
         >
           <h2 class="text-base font-semibold text-text-primary mb-4">支出類別分布</h2>
-          <div class="flex gap-8">
-            <ChartFigure v-slot="{ chartA11y }" class="w-[400px] flex-shrink-0" label="支出類別分布" category-label="類別" :data="categoryChartData">
-              <div class="h-[360px]">
+          <!-- 容器放不下「圖表 + 清單最小寬度」時自然換行為上下排列，不以裁切隱藏溢位。 -->
+          <div class="flex flex-wrap gap-x-8 gap-y-4">
+            <ChartFigure v-slot="{ chartA11y }" class="min-w-0 w-full max-w-[400px] grow basis-[400px]" label="支出類別分布" category-label="類別" :data="categoryChartData">
+              <div class="h-[280px] sm:h-[360px]">
                 <Doughnut v-bind="chartA11y" :data="categoryChartData" :options="categoryChartOptions" />
               </div>
             </ChartFigure>
-            <div class="flex-1 space-y-1.5 overflow-y-auto max-h-[360px]">
+            <div class="min-w-0 grow-[999] basis-64 space-y-1.5 sm:max-h-[360px] sm:overflow-y-auto">
               <button
                 v-for="item in categoryData"
                 :key="item.categoryId"
-                class="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-bg-raised transition-colors text-left cursor-pointer"
+                type="button"
+                :aria-pressed="selectedCategory?.categoryId === item.categoryId"
+                class="w-full flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-bg-raised transition-colors text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                 :class="selectedCategory?.categoryId === item.categoryId ? 'bg-bg-raised' : ''"
                 @click="selectCategory(item)"
               >
@@ -462,16 +495,23 @@ function selectCategory(item: CategoryDistribution) {
                   :style="{ backgroundColor: item.color || chartColors.info }"
                 />
                 <div class="flex-1 min-w-0">
-                  <div class="text-sm font-medium text-text-primary truncate">{{ item.categoryName }}</div>
+                  <div class="text-sm font-medium text-text-primary wrap-anywhere">{{ item.categoryName }}</div>
                   <div class="text-xs text-text-secondary">{{ item.percentage.toFixed(1) }}%</div>
                 </div>
-                <div class="text-sm font-medium text-text-primary">{{ formatMoney(item.total) }}</div>
+                <div class="max-w-[55%] text-right text-sm font-medium tabular-nums text-text-primary wrap-anywhere">{{ formatMoney(item.total) }}</div>
               </button>
             </div>
           </div>
-          <div v-if="selectedCategory" class="mt-4 pt-4 border-t border-border-default">
-            <p class="text-sm font-medium text-text-primary mb-2">選取類別：{{ selectedCategory.categoryName }}</p>
-            <p class="text-xs text-text-secondary">點擊其他類別切換，或再次點擊取消選取</p>
+          <div v-if="selectedCategory" class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border-default pt-4">
+            <div>
+              <p class="text-sm font-medium text-text-primary mb-1">選取類別：{{ selectedCategory.categoryName }}</p>
+              <p class="text-xs text-text-secondary">點擊其他類別切換，或再次點擊取消選取</p>
+            </div>
+            <button
+              type="button"
+              class="inline-flex min-h-11 items-center rounded-lg bg-accent-primary px-4 text-sm font-medium text-text-on-accent hover:bg-accent-primary-hover cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              @click="openRelatedTransactions"
+            >查看相關交易</button>
           </div>
         </QueryState>
       </Card>
@@ -528,7 +568,7 @@ function selectCategory(item: CategoryDistribution) {
             </p>
           </Card>
         </div>
-        <div class="grid grid-cols-2 gap-6">
+        <div class="grid grid-cols-1 gap-6 xl:grid-cols-2">
           <Card>
             <h3 class="text-sm font-semibold text-text-primary mb-3">銀行帳戶</h3>
             <table v-if="netWorthData?.bankAccounts.length" class="w-full text-sm">

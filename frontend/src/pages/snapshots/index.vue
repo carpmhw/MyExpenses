@@ -13,7 +13,11 @@ import SnapshotDetailModal from '../../components/snapshots/SnapshotDetailModal.
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue'
 import Icon from '../../components/ui/Icon.vue'
 import { formatMoney } from '../../utils/format'
-import { coerceSnapshotDateRange, createDefaultSnapshotDateRange, hasCompleteNetWorthBasis } from '../../utils/snapshot'
+import { createDefaultSnapshotDateRange, hasCompleteNetWorthBasis } from '../../utils/snapshot'
+import { validateDateRange, type DateRange } from '../../utils/dateRange'
+import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
+import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { usePagination } from '../../composables/usePagination'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { getSystemDateParts } from '../../utils/timezone'
@@ -41,9 +45,32 @@ const timeZone = useTimeZone()
 const darkMode = inject<{ isDark: { value: boolean } }>('darkMode')!
 
 const pagination = usePagination(1, 15)
-const defaultSnapshotRange = createDefaultSnapshotDateRange(new Date(), timeZone.timeZoneId.value)
-const dateStart = ref(defaultSnapshotRange.dateStart)
-const dateEnd = ref(defaultSnapshotRange.dateEnd)
+// 預設最近一年（使用者設定預設查詢期間時改用該捷徑），最多 5 年；網址鍵與其他頁一致為 startDate/endDate，送 API 時沿用 dateStart/dateEnd 與既有時間點轉換。
+const defaultSnapshotRange = () => {
+  const range = resolveDefaultPeriod(timeZone.getToday(), () => {
+    const pageDefault = createDefaultSnapshotDateRange(new Date(), timeZone.timeZoneId.value)
+    return { start: pageDefault.dateStart, end: pageDefault.dateEnd }
+  })
+  return { dateStart: range.start, dateEnd: range.end }
+}
+const { startDate: dateStart, endDate: dateEnd, reset: resetQueryState } = useRouteQueryState({
+  scope: 'snapshots',
+  page: pagination.page,
+  fields: {
+    startDate: queryFields.date(() => defaultSnapshotRange().dateStart),
+    endDate: queryFields.date(() => defaultSnapshotRange().dateEnd),
+  },
+  sanitize: values => validateDateRange({ start: values.startDate, end: values.endDate }, 5)
+    ? { startDate: defaultSnapshotRange().dateStart, endDate: defaultSnapshotRange().dateEnd }
+    : values,
+  isReady: (): boolean => snapshotsQuery.status.value === 'success' || snapshotsQuery.status.value === 'empty',
+})
+
+// 套用日期控制送出的完整區間；列表與趨勢圖共用同一區間，起迄一起更新各只查詢一次。
+function applyDateRange(range: DateRange) {
+  dateStart.value = range.start
+  dateEnd.value = range.end
+}
 
 const selectedIds = ref<number[]>([])
 const detailId = ref<number | null>(null)
@@ -265,33 +292,6 @@ const trendChartOptions = computed(() => ({
   },
 }))
 
-// Keeps the snapshot date range valid before it is used in list and trend requests.
-function normalizeSnapshotDateRange() {
-  const normalized = coerceSnapshotDateRange({ dateStart: dateStart.value, dateEnd: dateEnd.value })
-
-  if (normalized.changed) {
-    dateStart.value = normalized.dateStart
-    dateEnd.value = normalized.dateEnd
-    if (normalized.reason === 'range-too-long') {
-      toast.error('日期區間最多只能查詢 5 年，已自動調整起日')
-    } else {
-      toast.error('迄日不能小於起日，已調整為起日')
-    }
-    return false
-  }
-
-  return true
-}
-
-// Resets pagination when the date range changes; query keys own the resulting reloads.
-function refreshSnapshotsForDateRange() {
-  if (!normalizeSnapshotDateRange()) return
-
-  if (pagination.page.value !== 1) {
-    pagination.page.value = 1
-  }
-}
-
 // Loads the selected snapshot through its own detail query identity.
 function showDetail(snapshot: SnapshotBatch) {
   detailId.value = snapshot.id
@@ -337,7 +337,6 @@ async function saveSchedule() {
 watch(() => snapshotsQuery.data.value?.total, total => {
   pagination.total.value = total ?? 0
 })
-watch([dateStart, dateEnd], refreshSnapshotsForDateRange)
 </script>
 
 <template>
@@ -365,23 +364,20 @@ watch([dateStart, dateEnd], refreshSnapshotsForDateRange)
     </div>
 
     <Card class="mb-6">
-      <div class="flex flex-col sm:flex-row sm:items-end gap-4">
-        <div>
-          <label class="block text-sm font-medium text-text-primary mb-1">起日</label>
-          <input
-            v-model="dateStart"
-            type="date"
-            class="w-full sm:w-44 px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-          />
-        </div>
-        <div>
-          <label class="block text-sm font-medium text-text-primary mb-1">迄日</label>
-          <input
-            v-model="dateEnd"
-            type="date"
-            class="w-full sm:w-44 px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-          />
-        </div>
+      <div class="flex flex-col gap-4 md:flex-row md:flex-wrap md:items-end">
+        <DateRangeFilter
+          id-prefix="snapshot"
+          :start="dateStart"
+          :end="dateEnd"
+          :today="timeZone.getToday()"
+          :max-years="5"
+          @change="applyDateRange"
+        />
+        <button
+          type="button"
+          class="min-h-11 self-start rounded-lg px-3 text-sm font-medium text-accent-primary cursor-pointer hover:bg-bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:self-end"
+          @click="resetQueryState"
+        >清除條件</button>
         <p class="text-xs text-text-secondary sm:pb-2">預設顯示最近一年快照，列表與趨勢圖會套用相同區間。</p>
       </div>
     </Card>
