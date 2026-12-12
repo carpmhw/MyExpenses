@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, vi } from 'vitest'
+import { clearQueryHistory } from '../src/composables/useRouteQueryState'
 
 // Resets browser globals between component and composable tests.
 beforeEach(() => {
   localStorage.clear()
+  // 查詢條件以模組狀態保存於工作階段，測試之間不得互相沿用。
+  clearQueryHistory()
   document.body.innerHTML = ''
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: false,

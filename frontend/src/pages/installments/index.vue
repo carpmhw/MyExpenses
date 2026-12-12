@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, inject, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, isRequestCancelled } from '../../api'
 import type { Installment, CreditCard, CreditCardBill } from '../../types'
 import Card from '../../components/ui/Card.vue'
@@ -14,7 +15,10 @@ import QueryState from '../../components/ui/QueryState.vue'
 import { formatMoney } from '../../utils/format'
 import { usePagination } from '../../composables/usePagination'
 import { useTimeZone } from '../../composables/useTimeZone'
-import { addCalendarDays, formatDateOnly, getCurrentMonthRange, isDateOnlyBefore } from '../../utils/timezone'
+import { formatDateOnly, getCurrentMonthRange, isDateOnlyBefore } from '../../utils/timezone'
+import { describeDueDate, validateDateRange, type DateRange } from '../../utils/dateRange'
+import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
+import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
 import { createIdempotencyKeyState } from '../../utils/idempotency'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
@@ -31,8 +35,6 @@ const creditCardError = ref<string | null>(null)
 const creditCardGuard = createLatestRequestGuard()
 const pagination = usePagination(1, 15)
 
-const filterCardId = ref<number | ''>('')
-const filterStatus = ref<string>('')
 
 // 回傳設定時區中的信用卡交易預設起始日期。
 function getDefaultStartDate(): string {
@@ -43,8 +45,36 @@ function getDefaultEndDate(): string {
   return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).end
 }
 
-const startDate = ref(getDefaultStartDate())
-const endDate = ref(getDefaultEndDate())
+// 篩選與網址同步；網址鍵沿用 startDate/endDate，送 API 時再轉成 dateStart/dateEnd。
+// view=same-card 表示由未繳帳單進入的同卡查詢，只用來顯示範圍說明。
+const {
+  cardId: filterCardId,
+  status: filterStatus,
+  startDate,
+  endDate,
+  view: queryView,
+  reset: resetQueryState,
+} = useRouteQueryState({
+  scope: 'installments',
+  page: pagination.page,
+  fields: {
+    cardId: queryFields.id(),
+    status: queryFields.oneOf(['', 'Active', 'PaidOff'] as const, ''),
+    startDate: queryFields.date(getDefaultStartDate),
+    endDate: queryFields.date(getDefaultEndDate),
+    view: queryFields.oneOf(['', 'same-card'] as const, ''),
+  },
+  sanitize: values => validateDateRange({ start: values.startDate, end: values.endDate }, 1)
+    ? { ...values, startDate: getDefaultStartDate(), endDate: getDefaultEndDate() }
+    : values,
+  isReady: (): boolean => installmentListQuery.status.value === 'success' || installmentListQuery.status.value === 'empty',
+})
+
+// 套用日期控制送出的完整區間，起迄一起更新只觸發一次查詢。
+function applyDateRange(range: DateRange): void {
+  startDate.value = range.start
+  endDate.value = range.end
+}
 
 const installmentListQuery = useAsyncQuery({
   key: () => [
@@ -82,32 +112,30 @@ const scheduleQuery = useAsyncQuery<Installment | null>({
 
 const installments = computed(() => installmentListQuery.data.value?.items ?? [])
 const summary = computed(() => installmentListQuery.data.value?.summary ?? null)
-const unpaidBills = computed(() => billQuery.data.value ?? [])
+// 未繳帳單依截止日升冪；總額仍以完整未繳清單加總，不受排序影響。
+const unpaidBills = computed(() => [...(billQuery.data.value ?? [])].sort((a, b) => a.dueDate.localeCompare(b.dueDate)))
+const route = useRoute()
+const router = useRouter()
+// 同卡查詢說明只在由帳單進入且仍指定該卡時顯示；改選其他卡片即不再是「同卡」語意。
+const sameCardCard = computed(() => queryView.value === 'same-card' && filterCardId.value !== ''
+  ? creditCards.value.find(card => card.id === filterCardId.value) ?? null
+  : null)
+// 卡片與網址不一致代表使用者在頁內改選（由網址套用時兩者相同），此時移除同卡說明。
+watch(filterCardId, cardId => {
+  if (String(cardId) !== route.query.cardId) queryView.value = ''
+})
+
+/**
+ * 由帳單查看同卡交易：以新的瀏覽紀錄只指定卡片，日期回到頁面預設、清除狀態並回第一頁。
+ * 帳單與交易／期款沒有關聯，因此畫面會標示這是同卡交易而非本期帳單明細。
+ */
+function openSameCardTransactions(bill: CreditCardBill): void {
+  void router.push({ path: '/installments', query: { cardId: String(bill.cardId), view: 'same-card' } })
+}
 const scheduleInstallment = computed(() => scheduleQuery.data.value)
 const loading = computed(() => installmentListQuery.status.value === 'loading' || installmentListQuery.status.value === 'refreshing')
 const saving = computed(() => mutation.status.value === 'submitting' || deleteMutation.status.value === 'submitting' || paymentMutation.status.value === 'submitting')
 
-// 在日期範圍成為查詢識別前驗證其上下限。
-function validateDateRange(): void {
-  const s = startDate.value
-  const e = endDate.value
-  if (!s || !e) return
-
-  const start = new Date(s)
-  const end = new Date(e)
-
-  if (end < start) {
-    toast.error('迄日不能小於起日')
-    endDate.value = startDate.value
-    return
-  }
-
-  const diffDays = Math.ceil((end.getTime() - start.getTime()) / 86400000)
-  if (diffDays > 365) {
-    toast.error('日期區間不可超過 1 年')
-    endDate.value = addCalendarDays(startDate.value, 365)
-  }
-}
 
 const modalOpen = ref(false)
 const editingItem = ref<Installment | null>(null)
@@ -143,6 +171,8 @@ const paymentConfirmOpen = ref(false)
 const payingPaymentId = ref<number | null>(null)
 const markingAsPaid = ref(true)
 const paidDate = ref(timeZone.getToday())
+// 確認視窗需要讓使用者核對「哪張卡、哪個項目、第幾期、多少錢、要改成什麼狀態」。
+const payingPayment = computed(() => scheduleInstallment.value?.payments.find(payment => payment.id === payingPaymentId.value) ?? null)
 const standaloneInstallmentIdempotency = createIdempotencyKeyState()
 
 type InstallmentMutationInput =
@@ -273,9 +303,6 @@ watch(() => installmentListQuery.data.value?.total, total => {
   if (total !== undefined) pagination.total.value = total
 })
 
-watch([filterCardId, filterStatus, startDate, endDate], () => {
-  pagination.reset()
-})
 
 // 載入信用卡交易篩選與表單使用的信用卡選項。
 async function fetchCreditCards(signal?: AbortSignal): Promise<boolean> {
@@ -558,6 +585,8 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
               <th class="text-left py-2 pr-2 text-text-secondary font-medium">帳單月份</th>
               <th class="text-right py-2 pr-2 text-text-secondary font-medium">應繳金額</th>
               <th class="text-left py-2 pr-2 text-text-secondary font-medium">繳款截止日</th>
+              <th class="text-left py-2 pr-2 text-text-secondary font-medium">狀態</th>
+              <th class="py-2 text-text-secondary font-medium"><span class="sr-only">操作</span></th>
             </tr>
           </thead>
           <tbody>
@@ -567,6 +596,24 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
               <td class="py-2 pr-2 text-right text-text-primary font-medium">{{ formatMoney(bill.totalAmount) }}</td>
               <td class="py-2 pr-2" :class="isDateOnlyBefore(bill.dueDate, timeZone.getToday()) ? 'text-color-expense-text font-medium' : 'text-text-primary'">
                 {{ formatDate(bill.dueDate) }}
+              </td>
+              <td
+                class="py-2 pr-2 text-xs font-medium"
+                :class="{
+                  'text-color-expense-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'overdue',
+                  'text-color-warning-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'soon',
+                  'text-text-secondary': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'normal',
+                }"
+              >
+                {{ describeDueDate(bill.dueDate, timeZone.getToday()).text }}
+              </td>
+              <td class="py-1 text-right">
+                <button
+                  type="button"
+                  :aria-label="`查看 ${bill.card?.bankName} (${bill.card?.lastFourDigits}) 的同卡交易`"
+                  class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  @click="openSameCardTransactions(bill)"
+                >查看同卡交易</button>
               </td>
             </tr>
           </tbody>
@@ -601,22 +648,19 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
     </div>
 
     <Card>
+      <div v-if="sameCardCard" role="status" class="mb-4 rounded-lg border border-color-info-text/40 bg-color-info-bg px-3 py-2 text-sm text-color-info-text">
+        <p class="font-medium">同卡交易，非本期帳單明細</p>
+        <p class="mt-1 text-xs">顯示 {{ sameCardCard.bankName }} ({{ sameCardCard.lastFourDigits }}) 於 {{ startDate }} ~ {{ endDate }} 刷卡的交易，可調整下方期間；帳單與交易或期款之間沒有對應關係。</p>
+      </div>
       <div class="flex flex-wrap items-center gap-3 mb-4">
-        <span class="text-sm font-medium text-text-primary">日期</span>
-        <input
-          v-model="startDate"
-          type="date"
-          @change="validateDateRange"
-          class="px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
+        <DateRangeFilter
+          class="w-full md:w-auto"
+          id-prefix="installment"
+          :start="startDate"
+          :end="endDate"
+          :today="timeZone.getToday()"
+          @change="applyDateRange"
         />
-        <span class="text-text-secondary">~</span>
-        <input
-          v-model="endDate"
-          type="date"
-          @change="validateDateRange"
-          class="px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-        />
-        <span class="text-xs text-text-tertiary">（最多 1 年）</span>
         <span class="text-sm font-medium text-text-primary ml-2">信用卡</span>
         <select
           v-model="filterCardId"
@@ -635,6 +679,11 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
           <option value="Active">進行中</option>
           <option value="PaidOff">已結清</option>
         </select>
+        <button
+          type="button"
+          class="min-h-11 rounded-lg px-3 text-sm font-medium text-accent-primary cursor-pointer hover:bg-bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+          @click="resetQueryState"
+        >清除條件</button>
       </div>
       <DataTable caption="信用卡交易"
         :columns="columns"
@@ -683,6 +732,7 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
               <button
                 class="p-1.5 rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors"
                 title="檢視時程"
+                :aria-label="`檢視 ${item.description} 的付款時程`"
                 @click="openSchedule(item)"
               >
                 <Icon name="calendar" :size="16" />
@@ -874,10 +924,24 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
     />
 
     <Modal :open="paymentConfirmOpen" :title="markingAsPaid ? '標記已繳款' : '取消已繳款'" size="sm" @update:open="paymentConfirmOpen = $event">
-      <p class="text-sm text-text-secondary mb-4">{{ markingAsPaid ? '確定要將此期標記為已繳款？' : '確定要取消此期的已繳款標記？' }}</p>
+      <p class="text-sm text-text-secondary mb-3">{{ markingAsPaid ? '確定要將此期標記為已繳款？' : '確定要取消此期的已繳款標記？' }}</p>
+      <dl v-if="scheduleInstallment && payingPayment" data-testid="payment-confirm-details" class="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-lg bg-bg-raised px-3 py-2 text-sm">
+        <dt class="text-text-secondary">信用卡</dt>
+        <dd class="text-text-primary">{{ getCardDisplay(scheduleInstallment) }}</dd>
+        <dt class="text-text-secondary">項目</dt>
+        <dd class="text-text-primary wrap-anywhere">{{ scheduleInstallment.description }}</dd>
+        <dt class="text-text-secondary">期數</dt>
+        <dd class="text-text-primary">第 {{ payingPayment.period }} 期 / 共 {{ scheduleInstallment.periods }} 期</dd>
+        <dt class="text-text-secondary">金額</dt>
+        <dd class="text-text-primary font-medium">{{ formatMoney(payingPayment.amount) }}</dd>
+        <dt class="text-text-secondary">變更為</dt>
+        <dd class="font-medium" :class="markingAsPaid ? 'text-color-income-text' : 'text-text-primary'">{{ markingAsPaid ? '已繳' : '未繳' }}</dd>
+      </dl>
+      <p class="mb-4 text-xs text-text-tertiary">只變更這一期，不會連動整張帳單。</p>
       <div v-if="markingAsPaid" class="mb-6">
-        <label class="block text-sm font-medium text-text-primary mb-1">實際繳款日</label>
+        <label for="payment-paid-date" class="block text-sm font-medium text-text-primary mb-1">實際繳款日</label>
         <input
+          id="payment-paid-date"
           v-model="paidDate"
           type="date"
           class="w-full px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"

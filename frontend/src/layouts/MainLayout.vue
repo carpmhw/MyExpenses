@@ -53,7 +53,8 @@ async function closeDrawer(): Promise<void> {
       :inert="backgroundInert || undefined"
     />
     <div v-if="isMobile" data-testid="mobile-content" :inert="backgroundInert || undefined" class="flex-1 min-w-0 flex flex-col overflow-hidden">
-      <div class="flex-1 overflow-y-auto bg-bg-app">
+      <!-- data-scroll-container：查詢狀態以此保存與復原各瀏覽紀錄的捲動位置。 -->
+      <div data-scroll-container class="flex-1 overflow-y-auto bg-bg-app">
         <router-view />
       </div>
       <MobileBottomNav :more-expanded="isSidebarOpen" @more="openDrawer" />
@@ -65,7 +66,7 @@ async function closeDrawer(): Promise<void> {
         @toggle-collapse="toggleSidebarCollapsed"
         @open-exchange-rate="exchangeRateOpen = true"
       />
-      <main class="min-w-0 flex-1 overflow-y-auto bg-bg-app">
+      <main data-scroll-container class="min-w-0 flex-1 overflow-y-auto bg-bg-app">
         <router-view />
       </main>
     </template>

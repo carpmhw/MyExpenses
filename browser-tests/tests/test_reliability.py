@@ -1034,7 +1034,7 @@ def test_explicit_payment_state(mocked_page: Page) -> None:
     mocked_page.route("**/api/installments/7", get_installment)
     mocked_page.route("**/api/installments/7/payments/71", mark_payment)
     mocked_page.goto("/installments")
-    mocked_page.get_by_role("button", name="檢視時程").click()
+    mocked_page.get_by_role("button", name="檢視 測試分期 的付款時程").click()
     mocked_page.get_by_role("button", name="標記已繳").click()
     mocked_page.get_by_role("button", name="確認").click()
 

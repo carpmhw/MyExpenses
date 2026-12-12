@@ -79,6 +79,8 @@ describe('one-shot quick entry intent', () => {
     const { list, create } = mockApis()
     const { wrapper, router } = await mountApp('/transactions?categoryId=1')
     const callsBefore = list.mock.calls.length
+    const urlBefore = router.currentRoute.value.fullPath
+    expect(router.currentRoute.value.query.categoryId).toBe('1')
 
     await requestQuickEntry(router, 'Income')
     await flush()
@@ -86,7 +88,7 @@ describe('one-shot quick entry intent', () => {
     expect(dialogs()).toHaveLength(1)
     expect(dialogs()[0].querySelector('h2')?.textContent).toBe('新增交易')
     expect(dialogs()[0].querySelector<HTMLInputElement>('#transaction-type-income')!.checked).toBe(true)
-    expect(router.currentRoute.value.fullPath).toBe('/transactions?categoryId=1')
+    expect(router.currentRoute.value.fullPath).toBe(urlBefore)
     expect(list.mock.calls.length).toBe(callsBefore)
     expect(create).not.toHaveBeenCalled()
     expect(pendingQuickEntry.value).toBeNull()

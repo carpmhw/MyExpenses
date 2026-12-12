@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, onScopeDispose, inject } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api } from '../../api'
 import type { Category, Transaction, PaymentMethod } from '../../types'
 import Card from '../../components/ui/Card.vue'
@@ -12,7 +11,10 @@ import Icon from '../../components/ui/Icon.vue'
 import TransactionForm from '../../components/transactions/TransactionForm.vue'
 import { usePagination } from '../../composables/usePagination'
 import { formatMoney } from '../../utils/format'
-import { addCalendarDays, getCurrentMonthRange } from '../../utils/timezone'
+import { getCurrentMonthRange } from '../../utils/timezone'
+import { validateDateRange, type DateRange } from '../../utils/dateRange'
+import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
+import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
@@ -34,8 +36,6 @@ const toast = inject<{ success: (m: string) => void; error: (m: string) => void 
 const timeZone = useTimeZone()
 
 
-const route = useRoute()
-const router = useRouter()
 const pagination = usePagination(1, 15)
 
 const categories = ref<Category[]>([])
@@ -45,33 +45,44 @@ const paymentMethodsLoading = ref(false)
 const categoriesError = ref<string | null>(null)
 const paymentMethodsError = ref<string | null>(null)
 
-const activeTab = ref<'all' | 'Income' | 'Expense'>((route.query.type as 'all' | 'Income' | 'Expense') || 'all')
-const search = ref((route.query.search as string) || '')
-const selectedCategory = ref((route.query.categoryId as string) || '')
-const startDate = ref((route.query.startDate as string) || getDefaultStartDate())
-const endDate = ref((route.query.endDate as string) || getDefaultEndDate())
-const debouncedSearch = ref(search.value)
+// 篩選條件與網址同步：明確網址優先，其次本工作階段最近條件，最後才是本月預設。
+const {
+  type: activeTab,
+  categoryId: selectedCategory,
+  startDate,
+  endDate,
+  search: debouncedSearch,
+  reset: resetQueryState,
+} = useRouteQueryState({
+  scope: 'transactions',
+  page: pagination.page,
+  fields: {
+    type: queryFields.oneOf(['all', 'Income', 'Expense'] as const, 'all'),
+    categoryId: queryFields.id(),
+    startDate: queryFields.date(getDefaultStartDate),
+    endDate: queryFields.date(getDefaultEndDate),
+    search: queryFields.text(),
+  },
+  sanitize: values => validateDateRange({ start: values.startDate, end: values.endDate }, 1)
+    ? { ...values, startDate: getDefaultStartDate(), endDate: getDefaultEndDate() }
+    : values,
+  isReady: (): boolean => transactionQuery.status.value === 'success' || transactionQuery.status.value === 'empty',
+})
+// 搜尋框即時顯示輸入，查詢條件只採用防抖後的值；網址或返回帶入新條件時同步回輸入框。
+const search = ref(debouncedSearch.value)
 let searchTimer: ReturnType<typeof setTimeout> | null = null
-// 在日期範圍成為查詢身份前先驗證起訖日期。
-function validateDateRange() {
-  const s = startDate.value
-  const e = endDate.value
-  if (!s || !e) return
+watch(debouncedSearch, value => { search.value = value })
 
-  const start = new Date(s)
-  const end = new Date(e)
+// 套用日期控制送出的完整區間；兩個日期一起更新，只觸發一次查詢。
+function applyDateRange(range: DateRange) {
+  startDate.value = range.start
+  endDate.value = range.end
+}
 
-  if (end < start) {
-    toast.error('迄日不能小於起日')
-    endDate.value = startDate.value
-    return
-  }
-
-  const diffDays = Math.ceil((end.getTime() - start.getTime()) / 86400000)
-  if (diffDays > 365) {
-    toast.error('日期區間不可超過 1 年')
-    endDate.value = addCalendarDays(startDate.value, 365)
-  }
+// 清除所有篩選，回到本月與第一頁。
+function clearFilters() {
+  if (searchTimer) clearTimeout(searchTimer)
+  resetQueryState()
 }
 
 const modalOpen = ref(false)
@@ -106,7 +117,7 @@ const tabletColumns = desktopColumns.filter(column => !['seq', 'paymentMethod', 
 const columns = computed(() => isTablet.value ? tabletColumns : desktopColumns)
 
 const selectedCategoryName = computed(() =>
-  categories.value.find(category => String(category.id) === String(selectedCategory.value))?.name ?? null)
+  categories.value.find(category => category.id === selectedCategory.value)?.name ?? null)
 const filterSummary = computed(() => `${startDate.value} ~ ${endDate.value} · ${selectedCategoryName.value ?? '全部類別'}`)
 
 type TransactionMutationInput =
@@ -127,7 +138,7 @@ const transactionQuery = useAsyncQuery({
   query: ({ signal }) => api.transactions.list({
     page: pagination.page.value,
     pageSize: pagination.pageSize.value,
-    categoryId: selectedCategory.value ? Number(selectedCategory.value) : undefined,
+    categoryId: selectedCategory.value || undefined,
     startDate: startDate.value || undefined,
     endDate: endDate.value || undefined,
     search: debouncedSearch.value || undefined,
@@ -267,35 +278,11 @@ async function fetchCategories() {
   }
 }
 
-// 將交易篩選條件同步到路由而不改變查詢擁有者。
-function syncQueryString() {
-  router.replace({
-    query: {
-      ...(activeTab.value !== 'all' ? { type: activeTab.value } : {}),
-      ...(search.value ? { search: search.value } : {}),
-      ...(selectedCategory.value ? { categoryId: selectedCategory.value } : {}),
-      ...(startDate.value ? { startDate: startDate.value } : {}),
-      ...(endDate.value ? { endDate: endDate.value } : {}),
-      ...(pagination.page.value > 1 ? { page: String(pagination.page.value) } : {}),
-    },
-  })
-}
-
-watch([selectedCategory, startDate, endDate, activeTab], () => {
-  pagination.reset()
-  syncQueryString()
-})
-
-watch(() => pagination.page.value, () => {
-  syncQueryString()
-})
-
 watch(search, value => {
   if (searchTimer) clearTimeout(searchTimer)
+  if (value === debouncedSearch.value) return
   searchTimer = setTimeout(() => {
     debouncedSearch.value = value
-    pagination.reset()
-    syncQueryString()
   }, 300)
 })
 
@@ -535,28 +522,14 @@ useQuickEntryTarget(['Expense', 'Income'], kind => openCreate(kind as Transactio
           id="transaction-filters"
           class="grid grid-cols-2 gap-3 md:flex md:flex-wrap md:items-end"
         >
-          <div class="flex min-w-0 flex-col gap-1">
-            <label for="transaction-start-date" class="text-xs font-medium text-text-secondary">起日</label>
-            <input
-              id="transaction-start-date"
-              v-model="startDate"
-              type="date"
-              class="w-full min-w-0 px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-              @change="validateDateRange"
-            />
-          </div>
-          <div class="flex min-w-0 flex-col gap-1">
-            <label for="transaction-end-date" class="text-xs font-medium text-text-secondary">迄日</label>
-            <input
-              id="transaction-end-date"
-              v-model="endDate"
-              type="date"
-              aria-describedby="transaction-date-hint"
-              class="w-full min-w-0 px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-              @change="validateDateRange"
-            />
-          </div>
-          <p id="transaction-date-hint" class="col-span-2 text-xs text-text-tertiary md:self-center md:pb-0.5">最多 1 年</p>
+          <DateRangeFilter
+            class="col-span-2"
+            id-prefix="transaction"
+            :start="startDate"
+            :end="endDate"
+            :today="timeZone.getToday()"
+            @change="applyDateRange"
+          />
           <div class="col-span-2 flex min-w-0 flex-col gap-1">
             <label for="transaction-category" class="text-xs font-medium text-text-secondary">類別</label>
             <select
@@ -568,6 +541,11 @@ useQuickEntryTarget(['Expense', 'Income'], kind => openCreate(kind as Transactio
               <option v-for="c in categories.filter(c => activeTab === 'all' || c.type === activeTab)" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </div>
+          <button
+            type="button"
+            class="col-span-2 min-h-11 self-end rounded-lg px-3 text-sm font-medium text-accent-primary cursor-pointer hover:bg-bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:col-span-1"
+            @click="clearFilters"
+          >清除條件</button>
         </div>
         <div class="flex min-w-0 flex-col gap-1 md:min-w-[200px]">
           <label for="transaction-search" class="text-xs font-medium text-text-secondary">搜尋</label>

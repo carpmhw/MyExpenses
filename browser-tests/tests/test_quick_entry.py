@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from playwright.sync_api import Page, expect
 
 from tests.test_mobile_finance_layout import assert_no_horizontal_overflow, install_transaction_routes
@@ -84,7 +86,7 @@ def test_desktop_quick_entry_menu_cancel_restores_focus_and_choice_opens_income(
 
     mocked_page.keyboard.press("Enter")
     mocked_page.get_by_role("menuitem", name="收入").click()
-    expect(mocked_page).to_have_url("/transactions")
+    expect(mocked_page).to_have_url(re.compile(r"/transactions(\?.*)?$"))
     dialog = mocked_page.get_by_role("dialog", name="新增交易")
     expect(dialog.get_by_label("收入")).to_be_checked()
     expect(dialog.get_by_label("金額")).to_be_focused()
@@ -92,7 +94,7 @@ def test_desktop_quick_entry_menu_cancel_restores_focus_and_choice_opens_income(
 
     mocked_page.go_back()
     mocked_page.go_forward()
-    expect(mocked_page).to_have_url("/transactions")
+    expect(mocked_page).to_have_url(re.compile(r"/transactions(\?.*)?$"))
     expect(mocked_page.get_by_role("dialog")).to_have_count(0)
 
 
@@ -103,7 +105,7 @@ def test_compact_sidebar_quick_entry_opens_withdrawal(mocked_page: Page) -> None
     mocked_page.get_by_role("button", name="快速新增").click()
     mocked_page.get_by_role("menuitem", name="提款").click()
 
-    expect(mocked_page).to_have_url("/withdrawals")
+    expect(mocked_page).to_have_url(re.compile(r"/withdrawals(\?.*)?$"))
     expect(mocked_page.get_by_role("dialog", name="新增提款")).to_be_visible()
 
 
@@ -127,7 +129,7 @@ def test_mobile_bottom_navigation(mocked_page: Page) -> None:
     expect(more).to_be_focused()
 
     bottom.get_by_role("link", name="明細").click()
-    expect(mocked_page).to_have_url("/transactions")
+    expect(mocked_page).to_have_url(re.compile(r"/transactions(\?.*)?$"))
     expect(bottom.get_by_role("link", name="明細")).to_have_attribute("aria-current", "page")
     next_page = mocked_page.get_by_role("button", name="下一頁")
     next_page.scroll_into_view_if_needed()
@@ -138,7 +140,7 @@ def test_mobile_bottom_navigation(mocked_page: Page) -> None:
 
     bottom.get_by_role("button", name="快速新增").click()
     mocked_page.get_by_role("menuitem", name="信用卡消費").click()
-    expect(mocked_page).to_have_url("/installments")
+    expect(mocked_page).to_have_url(re.compile(r"/installments(\?.*)?$"))
     dialog = mocked_page.get_by_role("dialog", name="新增信用卡交易")
     expect(dialog).to_be_visible()
     for button in (dialog.get_by_role("button", name="取消"),):
