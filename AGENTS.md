@@ -28,7 +28,7 @@ MyExpenses 是單一 owner、自架式的個人財務管理系統，涵蓋收支
 ## 協作與程式碼規範
 
 - 回覆、文件與新增註解使用繁體中文；程式識別字沿用英文及周邊命名方式。
-- 所有新增或修改的函數／方法都要有繁體中文註解，說明用途及必要的契約或副作用。C# 優先使用 XML `<summary>`；TypeScript／Vue 使用 JSDoc 或鄰近註解；Python 使用 docstring。
+- 新增或修改的函數、方法與建構式須以繁體中文註解說明意圖、取捨及必要的契約或副作用；簡單的屬性 getter 與測試案例除外。C# 優先使用 XML `<summary>`；TypeScript／Vue 使用 JSDoc 或簽章正上方的註解；Python 使用 docstring。
 - 修改前先執行 `git status --short`，辨識既有使用者變更；不要覆寫、回退或清理與任務無關的內容。
 - 優先沿用現有服務、composable、元件與測試模式，保持變更聚焦。避免為單一功能加入新的框架或平行的基礎設施。
 - C# 沿用 nullable、file-scoped namespace、非同步 I/O 與既有 DI 模式；TypeScript／Vue 沿用 `<script setup lang="ts">`、Composition API 及周邊格式。
@@ -68,7 +68,9 @@ MyExpenses 是單一 owner、自架式的個人財務管理系統，涵蓋收支
 - `AppDbContext` 有字串 allowlist 正規化及 UTC conversion；新增欄位時檢查是否需要納入，而非對所有字串直接 Trim。
 - 非 Production 的 EF Core Query 10103 會升級為例外。查詢應表達正確的條件、唯一性或排序，不以關閉警告解決問題。
 
-## 各層實作注意事項
+## 各層實作指引
+
+「優先」表示建議沿用的實作方式；採用其他方式時，仍須維持下列行為契約。
 
 ### Backend 與授權
 
@@ -81,7 +83,10 @@ MyExpenses 是單一 owner、自架式的個人財務管理系統，涵蓋收支
 
 - API 呼叫集中於 `src/api/index.ts`，沿用 `ApiError`、取消請求與 session 過期協調；頁面不要自行實作另一套 fetch／401 處理。
 - 查詢／寫入優先使用 `useAsyncQuery`、`useAsyncMutation` 與 `QueryState`。保留 loading、empty、refreshing、stale、error 的差異，以及過期回應保護和防止重複送出的行為；細節見 `frontend/README.md` 的「非同步資料可靠性」。
-- 重用 `components/ui/`、`style.css` 的語意色彩與共用 `Icon`／icon registry；維持暗色模式、行動版與可存取的表單操作。
+- 交易預設值優先沿用 `useTransactionDefaults` 管理設定、`useFormDefault` 套用至新增表單。預設值載入失敗仍可手動選擇；遲到的回應不得覆蓋手動選擇、已提交命令或編輯中的資料。
+- 新臺幣金額優先使用 `frontend/src/utils/format.ts` 的 `formatMoney`，最多顯示兩位小數、不補零。這只限顯示，計算與寫入使用原始精度。
+- 優先重用 `components/ui/`、`style.css` 的語意色彩與共用 `Icon`／icon registry；維持暗色模式、行動版與可存取的表單操作。
+- `DataTable` 須提供有意義的 `caption`，讓表格與可用鍵盤捲動的區域共用名稱。`Modal` 須有可存取的標題並保留鍵盤操作；沒有說明文字時省略 `aria-describedby`。
 - Chart.js 圖表一律包在 `components/ui/ChartFigure.vue` 內，提供可存取名稱及文字替代資料表；新增圖表時傳入與圖表相同的 data，數值格式與 tooltip 一致。
 - `style.css` 在 `@layer base` 的 `@media (pointer: coarse)` 讓文字類表單控制項至少 1rem，避免 iOS Safari 聚焦縮放；此規則由 `test/form-control-touch-size.test.ts` 保護，不要移出 base 層或以 utility 壓回更小字級。
 - 暗色模式由 `index.html` 的 inline 防閃爍 script 與 `composables/useDarkMode.ts` 共用 localStorage `darkMode` key；調整任一邊時同步修改另一邊。
@@ -135,12 +140,11 @@ dotnet run --urls http://localhost:5000
 - `frontend test` 包含 `test:node`（`test/*.test.ts`）與 `test:vitest`（`test/unit/`、`test/component/`）；只執行其中一個不等於通過全部前端測試。目前沒有 `npm run lint`。
 - 只驗證局部時可先執行單一測試，例如 `dotnet test backend/MyExpenses.Api.Tests/MyExpenses.Api.Tests.csproj --filter "FullyQualifiedName~StockLedger"`、`npm --prefix frontend run test:vitest -- test/component/<name>.test.ts`、`node --test frontend/test/<name>.test.ts`；完成前仍須執行該範圍的完整指令。
 - 前端與 MCP 的 CI 都執行 `npm audit --audit-level=moderate`；修改任一 Node.js 專案的依賴時，在該專案執行相同檢查。
-- 本專案 E2E 使用 Playwright Firefox，版本精確固定於 `browser-tests/pyproject.toml`；不要依其他專案或全域慣例改裝 Chromium，升級時同步 `uv.lock` 並重新執行 `playwright install firefox`。
-- 一般 E2E 使用 `127.0.0.1:5199` 的 Vite 與攔截 API，不需 backend。Real-stack 需另行啟動 Docker backend，並以 `E2E_REAL=1 npm --prefix frontend run test:e2e:real` 明確啟用；詳見 `browser-tests/README.md`。
-- Browser test lifecycle、port 占用與程序清理依 `browser-tests/README.md` 處理，避免終止其他開發程序。
+- 本專案 E2E 使用 Firefox，不依全域慣例改裝 Chromium。`playwright` 與 `pytest-playwright` 精確固定於 `browser-tests/pyproject.toml`。升級前先說明版本差異並取得使用者同意，再同步 `uv.lock`、確認 `--base-url` 仍可用，並依上方指令重裝 Firefox。
+- 一般 E2E 以 `127.0.0.1:5199` 啟動 Vite 並攔截 API，不需 backend。Real-stack 須另啟 Docker backend 並執行 `E2E_REAL=1 npm --prefix frontend run test:e2e:real`。啟動、port 占用與程序清理見 `browser-tests/README.md`，不得終止其他開發程序。
+- 元件與瀏覽器測試優先依角色、可存取名稱或欄位標籤定位，避免依賴 Lucide 的 SVG class 等實作細節。
 - 完整部署 smoke 使用 `sh scripts/smoke-deployment.sh local`、`lan` 或 `remote`，先確認所選模式的環境設定；已有映像可設定 `SMOKE_SKIP_BUILD=1`。
 - 修正缺陷及修改財務／授權／資料契約時，補上可重現問題的回歸測試；外部行情與時間使用 fixture 或可注入 provider，避免依賴即時網路結果。
-- 純文件變更核對路徑、指令及 `git diff --check` 即可。完成回報列出實際執行的檢查與結果，未執行或被環境阻擋的項目明確說明。
 
 ## 部署與資料保護
 
@@ -153,6 +157,6 @@ dotnet run --urls http://localhost:5000
 ## 完成前
 
 1. 核對需求、相關呼叫端及受影響的領域契約，必要時同步 README／MCP 文件。
-2. 執行與變更範圍相符的測試及 build，檢查實際輸出。
+2. 依上表執行適用的檢查並核對輸出；純文件變更只需核對路徑、指令及下列 Git 檢查。
 3. 檢查 `git diff --check`、`git diff` 與 `git status --short`，確認沒有非預期檔案或敏感資料。
-4. 使用繁體中文摘要修改檔案、行為與驗證結果；只有使用者明確要求時才 commit、push 或建立 PR。
+4. 以繁體中文摘要修改檔案、行為、實際執行的檢查與結果，說明未執行或受阻的適用檢查。只有使用者明確要求時才 commit、push 或建立 PR。
