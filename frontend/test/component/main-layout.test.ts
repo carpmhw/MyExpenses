@@ -67,7 +67,7 @@ describe('MainLayout sidebar integration', () => {
     expect(wrapper.text()).toContain('MyExpenses')
     expect(wrapper.find('button[aria-label="收合側邊欄"]').exists()).toBe(false)
 
-    await wrapper.get('a[href="/dashboard"]').trigger('click')
+    await wrapper.get('#mobile-navigation a[href="/dashboard"]').trigger('click')
     await nextTick()
     expect(wrapper.get('aside').classes()).toContain('hidden')
     expect(localStorage.getItem(SIDEBAR_COLLAPSED_KEY)).toBe('true')

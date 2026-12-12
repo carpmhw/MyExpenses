@@ -24,6 +24,7 @@ import {
 } from '@lucide/vue'
 import { useAuth } from '../composables/useAuth'
 import { useUnreadPeriodSummaries } from '../composables/useUnreadPeriodSummaries'
+import QuickEntryMenu from '../components/ui/QuickEntryMenu.vue'
 
 const props = defineProps<{
   isMobile?: boolean
@@ -191,6 +192,11 @@ function goToSettings() {
       >
         <X class="w-[18px] h-[18px]" />
       </button>
+    </div>
+
+    <!-- 快速新增：手機改由底部導覽提供，抽屜內不重複。 -->
+    <div v-if="!isMobile" :class="isCompact ? 'px-2 pb-2' : 'px-4 pb-2'">
+      <QuickEntryMenu :variant="isCompact ? 'compact' : 'expanded'" />
     </div>
 
     <!-- Navigation -->

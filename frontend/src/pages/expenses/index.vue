@@ -17,12 +17,17 @@ import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
 import { useSidebar } from '../../composables/useSidebar'
+import { recordTransactionUsage } from '../../composables/useTransactionShortcuts'
+import { useQuickEntryTarget } from '../../composables/useQuickEntry'
 import QueryState from '../../components/ui/QueryState.vue'
 import {
   createInitialTransactionForm,
+  createTransactionCopy,
   createTransactionFormFromItem,
   type TransactionFormCommand,
   type TransactionFormValues,
+  type TransactionSubmitIntent,
+  type TransactionType,
 } from '../../utils/transactionForm'
 
 const toast = inject<{ success: (m: string) => void; error: (m: string) => void }>('toast')!
@@ -74,6 +79,8 @@ const editingItem = ref<Transaction | null>(null)
 const form = ref<TransactionFormValues>(createInitialTransactionForm(timeZone.getToday(), categories.value))
 const formKey = ref(0)
 const submissionError = ref<string | null>(null)
+const draftNotices = ref<string[]>([])
+const successNotice = ref<string | null>(null)
 const submissionNotice = ref<string | null>(null)
 const uncertainSubmission = ref(false)
 
@@ -296,16 +303,18 @@ onScopeDispose(() => {
   if (searchTimer) clearTimeout(searchTimer)
 })
 
-// 重置交易表單並開始一次新的建立操作。
-function openCreate() {
+// 重置交易表單並開始一次新的建立操作；快速新增指定類型時不改動目前的收支分頁與列表篩選。
+function openCreate(type?: TransactionType) {
   editingItem.value = null
   form.value = createInitialTransactionForm(
     timeZone.getToday(),
     categories.value,
-    activeTab.value !== 'all' ? activeTab.value : 'Expense',
+    type ?? (activeTab.value !== 'all' ? activeTab.value : 'Expense'),
   )
+  draftNotices.value = []
   submissionError.value = null
   submissionNotice.value = null
+  successNotice.value = null
   uncertainSubmission.value = false
   transactionMutation.reset()
   formKey.value += 1
@@ -316,44 +325,75 @@ function openCreate() {
 function openEdit(item: Transaction) {
   editingItem.value = item
   form.value = createTransactionFormFromItem(item)
+  draftNotices.value = []
   submissionError.value = null
   submissionNotice.value = null
+  successNotice.value = null
   uncertainSubmission.value = false
   transactionMutation.reset()
   formKey.value += 1
   modalOpen.value = true
 }
 
-// 執行表單已驗證的交易命令並誠實區分各種結果。
-async function save(command: TransactionFormCommand) {
+// 以既有一般交易建立新增草稿；editingItem 保持為空，因此只會送出 create 命令。
+function openCopy(item: Transaction) {
+  editingItem.value = null
+  const copy = createTransactionCopy(item, timeZone.getToday(), categories.value, paymentMethods.value)
+  form.value = copy.values
+  draftNotices.value = copy.notices
   submissionError.value = null
   submissionNotice.value = null
+  successNotice.value = null
   uncertainSubmission.value = false
-  let mutationSucceeded = false
+  transactionMutation.reset()
+  formKey.value += 1
+  modalOpen.value = true
+}
+
+/**
+ * 執行表單已驗證的交易命令並誠實區分各種結果。
+ * 儲存與「儲存並繼續」共用同一把送出鎖；只有確認寫入成功才前進到下一份草稿，
+ * 之後的列表重新整理失敗只標示過期並允許重試讀取，不會重送已成功的交易。
+ */
+async function save(command: TransactionFormCommand, intent: TransactionSubmitIntent = 'close') {
+  if (saving.value) return
+  const continuing = intent === 'continue' && command.kind === 'create'
+  submissionError.value = null
+  submissionNotice.value = null
+  successNotice.value = null
+  uncertainSubmission.value = false
   try {
     await transactionMutation.submit(command)
-    uncertainSubmission.value = false
-    if (command.kind === 'update') toast.success('交易已更新')
-    else toast.success('交易已建立')
-    modalOpen.value = false
-    mutationSucceeded = true
   } catch (e) {
     if (transactionMutation.uncertain.value) {
       uncertainSubmission.value = true
       submissionNotice.value = '無法確認交易是否已建立；請先重新整理交易列表，避免重複送出。'
     } else {
-      uncertainSubmission.value = false
       submissionError.value = e instanceof ApiError ? e.userMessage : '儲存失敗'
       toast.error(submissionError.value)
     }
+    return
   }
 
-  if (mutationSucceeded) {
-    await transactionQuery.refresh()
-    if (transactionQuery.status.value === 'stale') {
-      toast.error('已儲存，但交易列表重新整理失敗')
-    }
+  recordTransactionUsage({ categoryId: command.data.categoryId ?? null, paymentMethodId: command.data.paymentMethodId ?? null })
+  const savedLabel = command.data.description ?? ''
+  if (continuing) {
+    // 新草稿沿用剛儲存的收支類型，其餘欄位重新套用預設；以 formKey 重新掛載讓焦點回到金額。
+    form.value = createInitialTransactionForm(timeZone.getToday(), categories.value, command.data.type)
+    draftNotices.value = []
+    transactionMutation.reset()
+    formKey.value += 1
+    successNotice.value = `已儲存「${savedLabel}」，可繼續新增下一筆。`
+  } else {
+    if (command.kind === 'update') toast.success('交易已更新')
+    else toast.success('交易已建立')
+    modalOpen.value = false
   }
+
+  await transactionQuery.refresh()
+  if (transactionQuery.status.value !== 'stale') return
+  if (continuing) successNotice.value = `已儲存「${savedLabel}」，但交易列表重新整理失敗；可在列表重試讀取。`
+  else toast.error('已儲存，但交易列表重新整理失敗')
 }
 
 // 開啟指定交易編號的刪除確認。
@@ -432,6 +472,8 @@ async function refreshTransactionList() {
 onMounted(() => {
   void retryReferenceData()
 })
+
+useQuickEntryTarget(['Expense', 'Income'], kind => openCreate(kind as TransactionType))
 </script>
 
 <template>
@@ -441,7 +483,7 @@ onMounted(() => {
         <h1 class="text-2xl font-bold text-text-primary">交易明細</h1>
         <p class="hidden text-xs text-text-secondary mt-1 md:block">所有交易記錄 · Transactions</p>
       </div>
-      <Button class="shrink-0" @click="openCreate">+ {{ activeTab === 'all' ? '新增' : activeTab === 'Income' ? '新增收入' : '新增支出' }}</Button>
+      <Button class="shrink-0" @click="openCreate()">+ {{ activeTab === 'all' ? '新增' : activeTab === 'Income' ? '新增收入' : '新增支出' }}</Button>
     </div>
 
     <div class="flex gap-1 mb-4 md:mb-6 bg-bg-raised rounded-lg p-1 w-fit">
@@ -581,6 +623,14 @@ onMounted(() => {
                   <div class="-mr-2 flex shrink-0 items-center">
                     <button
                       type="button"
+                      :aria-label="`複製 ${transactionLabel(item)}`"
+                      class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      @click="openCopy(item)"
+                    >
+                      <Icon name="Copy" :size="16" />
+                    </button>
+                    <button
+                      type="button"
                       :aria-label="`編輯 ${transactionLabel(item)}`"
                       class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                       @click="openEdit(item)"
@@ -675,6 +725,14 @@ onMounted(() => {
                 </button>
                 <button
                   type="button"
+                  :aria-label="`複製 ${transactionLabel(item)}`"
+                  class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                  @click="openCopy(item)"
+                >
+                  <Icon name="Copy" :size="16" />
+                </button>
+                <button
+                  type="button"
                   :aria-label="`編輯 ${transactionLabel(item)}`"
                   class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
                   @click="openEdit(item)"
@@ -736,6 +794,8 @@ onMounted(() => {
         :submission-error="submissionError"
         :submission-notice="submissionNotice"
         :submission-uncertain="submissionUncertain"
+        :draft-notices="draftNotices"
+        :success-notice="successNotice"
         @submit="save"
         @cancel="modalOpen = false"
         @retry-reference-data="retryReferenceData"

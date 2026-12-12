@@ -19,6 +19,7 @@ import { createIdempotencyKeyState } from '../../utils/idempotency'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
 import { useFormDefault } from '../../composables/useFormDefault'
+import { useQuickEntryTarget } from '../../composables/useQuickEntry'
 import { createLatestRequestGuard } from '../../utils/latestRequest'
 
 const toast = inject<{ success: (m: string) => void; error: (m: string) => void }>('toast')!
@@ -482,6 +483,8 @@ function progressPercent(inst: Installment): number {
 onMounted(async () => {
   await fetchCreditCards()
 })
+
+useQuickEntryTarget(['creditCard'], () => openCreate())
 </script>
 
 <template>

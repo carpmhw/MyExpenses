@@ -1043,18 +1043,19 @@ def test_explicit_payment_state(mocked_page: Page) -> None:
     assert paid_request["paidDate"]
 
 
-# 驗證交易表單能以鍵盤完成基本輸入，並提供可程式化的標籤、錯誤與狀態。
+# 驗證交易表單能以鍵盤完成基本輸入（新增以金額優先），並提供可程式化的標籤、錯誤與狀態。
 def test_transaction_entry_keyboard_and_accessibility(mocked_page: Page) -> None:
     mocked_page.route("**/api/categories**", _ordinary_entry_options)
     mocked_page.route("**/api/payment-methods**", _ordinary_entry_options)
     mocked_page.goto("/expenses")
-    mocked_page.get_by_role("button", name=re.compile("新增")).first.click()
+    mocked_page.get_by_role("button", name="+ 新增", exact=True).click()
 
     form = mocked_page.locator("form").last
-    expect(form.locator("#transaction-date")).to_be_focused()
+    expect(form.locator("#transaction-amount")).to_be_focused()
+    expect(form.locator('label[for="transaction-amount"]')).to_have_text("金額")
     expect(form.locator('label[for="transaction-date"]')).to_have_text("交易日期")
-    form.locator("#transaction-type").focus()
-    expect(form.locator("#transaction-type")).to_be_focused()
+    mocked_page.keyboard.press("Tab")
+    expect(form.locator("#transaction-type-expense")).to_be_focused()
 
     form.get_by_role("button", name="建立支出").press("Enter")
     expect(form.get_by_role("alert")).to_contain_text("請修正表單中的錯誤")
@@ -1099,7 +1100,7 @@ def test_transaction_entry_excludes_credit_card_path(mocked_page: Page) -> None:
     mocked_page.route("**/api/payment-methods**", ordinary_options_with_credit_card)
     mocked_page.route("**/api/credit-cards**", unexpected_credit_card_request)
     mocked_page.goto("/expenses")
-    mocked_page.get_by_role("button", name=re.compile("新增")).first.click()
+    mocked_page.get_by_role("button", name="+ 新增", exact=True).click()
 
     form = mocked_page.locator("form").last
     expect(form.locator("#transaction-payment-method option").filter(has_text="信用卡")).to_have_count(0)
@@ -1115,7 +1116,7 @@ def test_transaction_entry_mobile_layout(mocked_page: Page) -> None:
     mocked_page.route("**/api/categories**", _ordinary_entry_options)
     mocked_page.route("**/api/payment-methods**", _ordinary_entry_options)
     mocked_page.goto("/expenses")
-    mocked_page.get_by_role("button", name=re.compile("新增")).first.click()
+    mocked_page.get_by_role("button", name="+ 新增", exact=True).click()
 
     dialog = mocked_page.get_by_role("dialog")
     expect(dialog).to_be_visible()

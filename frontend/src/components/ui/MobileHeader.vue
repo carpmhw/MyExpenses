@@ -20,7 +20,7 @@ defineExpose({ focusMenuButton })
 </script>
 
 <template>
-  <header class="flex flex-col items-center py-2 w-12 bg-bg-sidebar text-text-on-dark shrink-0 lg:hidden">
+  <header class="flex flex-col items-center pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] w-12 bg-bg-sidebar text-text-on-dark shrink-0 lg:hidden">
     <button
       ref="menuButton"
       type="button"

@@ -17,6 +17,7 @@ import { addCalendarDays, getCurrentMonthRange } from '../../utils/timezone'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useFormDefault } from '../../composables/useFormDefault'
+import { useQuickEntryTarget } from '../../composables/useQuickEntry'
 import { createLatestRequestGuard } from '../../utils/latestRequest'
 
 const toast = inject<{ success: (m: string) => void; error: (m: string) => void }>('toast')!
@@ -279,6 +280,8 @@ watch(() => pagination.page.value, () => {
 onMounted(async () => {
   await fetchBankAccounts()
 })
+
+useQuickEntryTarget(['withdrawal'], () => openCreate())
 </script>
 
 <template>
