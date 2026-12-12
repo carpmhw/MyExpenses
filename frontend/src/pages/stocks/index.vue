@@ -28,6 +28,7 @@ import {
 } from '../../utils/stock'
 import { syncStockPriceOnSave } from '../../utils/stockPriceSync'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { applyStockMarketLookup, resetStockMarketLookupFields } from '../../utils/stockMarketLookup'
 import { useTimeZone } from '../../composables/useTimeZone'
 
@@ -47,6 +48,7 @@ const loading = ref(false)
 const saving = ref(false)
 
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<StockListItem | null>(null)
 type StockFormState = Omit<Stock, 'id' | 'broker'> & {
   broker: string
@@ -90,6 +92,7 @@ const ledgerType = ref<StockTransactionType | ''>('')
 const ledgerDateStart = ref('')
 const ledgerDateEnd = ref('')
 const transactionModalOpen = ref(false)
+useAmountEditorLock(transactionModalOpen)
 const transactionStockId = ref<number | null>(null)
 const transactionInitialType = ref<EditableStockTransactionType>('Buy')
 const transactionEditing = ref<StockTransactionListItem | null>(null)
@@ -339,6 +342,7 @@ function buildStockMetadataUpdatePayload(
 
 /** 開啟新增表單前使前一個表單的 symbol lookup 失效。 */
 function openCreate() {
+  if (!guardAmountEdit(toast.error)) return
   invalidatePendingStockLookup()
   editingItem.value = null
   form.value = createEmptyStockForm()
@@ -349,6 +353,7 @@ function openCreate() {
 
 /** 開啟指定持股編輯表單前使前一個表單的 symbol lookup 失效。 */
 function openEdit(item: StockListItem) {
+  if (!guardAmountEdit(toast.error)) return
   invalidatePendingStockLookup()
   editingItem.value = item
   form.value = {
@@ -381,6 +386,7 @@ function openTransaction(
   stockId?: number,
   type: EditableStockTransactionType = 'Buy',
 ): void {
+  if (!guardAmountEdit(toast.error)) return
   const resolvedStockId = stockId ?? resolveDefaultTransactionStockId()
   if (!resolvedStockId) return
   transactionEditing.value = null

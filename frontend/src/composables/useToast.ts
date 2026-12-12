@@ -51,8 +51,14 @@ export function useToast() {
     if (idx !== -1) toasts.value.splice(idx, 1)
   }
 
+  /** 清除所有通知；開啟金額遮蔽時用來移除可能含金額的舊提示。 */
+  function clear() {
+    ;[...toasts.value].forEach(toast => dismiss(toast.id))
+  }
+
   return {
     toasts,
+    clear,
     success: (message: string) => add('success', message),
     error: (message: string) => add('error', message),
     warning: (message: string) => add('warning', message),

@@ -12,6 +12,7 @@ import { getCurrentYearRange } from '../../utils/timezone'
 import { validateDateRange, type DateRange } from '../../utils/dateRange'
 import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
 import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { getThemeColor } from '../../utils/themeColor'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
@@ -35,14 +36,14 @@ function queryErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '載入資料失敗，請重試。'
 }
 
-// Returns the initial report start date in the configured application time zone.
+// 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為今年區間。
 function getDefaultStartDate(): string {
-  return getCurrentYearRange(new Date(), timeZone.timeZoneId.value).start
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentYearRange(new Date(), timeZone.timeZoneId.value)).start
 }
 
-// Returns the initial report end date in the configured application time zone.
+// 預設迄日：使用者設定了預設查詢期間時依偏好計算，否則為今年區間。
 function getDefaultEndDate(): string {
-  return getCurrentYearRange(new Date(), timeZone.timeZoneId.value).end
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentYearRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
 const reportTabKeys = ['trend', 'category', 'stockOverview', 'stockPerformance', 'stockStructure', 'marketRisk', 'networth', 'forecast'] as const

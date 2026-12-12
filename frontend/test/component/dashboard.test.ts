@@ -153,6 +153,7 @@ describe('Dashboard reliability states', () => {
   // 未讀報告卡片另有專屬測試；這裡固定為沒有未讀，避免打到真實 fetch。
   beforeEach(() => {
     vi.spyOn(api.periodSummaries, 'unread').mockResolvedValue({ unreadCount: 0, latest: null })
+    vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -208,7 +209,7 @@ describe('Dashboard reliability states', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('$0.00')
+    expect(wrapper.text()).toContain('NT$ 0')
     expect(wrapper.text()).not.toContain('載入失敗')
   })
 
@@ -268,7 +269,7 @@ describe('Dashboard reliability states', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('$10,000.00')
+    expect(wrapper.text()).toContain('NT$ 10,000')
     expect(wrapper.text()).toContain('US$310.00')
     expect(wrapper.text()).toContain('此摘要使用過期匯率')
     expect(wrapper.text()).toContain('2026/08/01 08:00')
@@ -369,7 +370,7 @@ describe('Dashboard reliability states', () => {
     const creditTitle = creditHeader.findAll('p').find(element => element.text() === '信用卡交易')
     const creditSubtitle = creditHeader.findAll('p').find(element => element.text() === 'Credit Card Transactions')
     const creditDueLabel = creditHeader.findAll('p').find(element => element.text() === '本期應繳')
-    const creditDueAmount = creditHeader.findAll('p').find(element => element.text() === '$1,855.00')
+    const creditDueAmount = creditHeader.findAll('p').find(element => element.text() === 'NT$ 1,855')
     expect(creditTitle?.classes()).toContain('whitespace-nowrap')
     expect(creditSubtitle?.classes()).toContain('whitespace-nowrap')
     expect(creditDueLabel).toBeDefined()
@@ -379,7 +380,7 @@ describe('Dashboard reliability states', () => {
     expect(creditDueAmount?.classes()).toContain('font-amount-total')
     expect(creditDueAmount?.classes()).toContain('tabular-nums')
     expect(creditDueAmount?.classes()).not.toContain('truncate')
-    expect(creditDueAmount?.attributes('title')).toBe('$1,855.00')
+    expect(creditDueAmount?.attributes('title')).toBe('NT$ 1,855')
     expect(creditHeader.classes()).toContain('max-sm:flex-col')
     expect(creditHeader.classes()).toContain('max-sm:items-stretch')
     const creditHeaderSummary = creditHeader.element.children[1] as HTMLElement
@@ -388,7 +389,7 @@ describe('Dashboard reliability states', () => {
     const creditViewAll = creditHeader.find('button')
     expect(creditViewAll.classes()).toContain('min-w-max')
     expect(creditViewAll.classes()).toContain('whitespace-nowrap')
-    expect(creditHeader.text()).toContain('$1,855.00')
+    expect(creditHeader.text()).toContain('NT$ 1,855')
 
     const creditTable = cards[2].find('[data-testid="dashboard-credit-table"]')
     expect(creditTable.exists()).toBe(true)
@@ -429,14 +430,14 @@ describe('Dashboard reliability states', () => {
     expect(creditProgress?.classes()).toContain('whitespace-nowrap')
     expect(creditProgress?.classes()).toContain('tabular-nums')
 
-    expect(headers[0].text()).toContain('$15,000.00')
-    expect(headers[1].text()).toContain('$12,649.00')
-    expect(headers[2].text()).toContain('$1,855.00')
-    const expenseHeaderAmount = headers[1].findAll('p').find(element => element.text() === '$12,649.00')
+    expect(headers[0].text()).toContain('NT$ 15,000')
+    expect(headers[1].text()).toContain('NT$ 12,649')
+    expect(headers[2].text()).toContain('NT$ 1,855')
+    const expenseHeaderAmount = headers[1].findAll('p').find(element => element.text() === 'NT$ 12,649')
     expect(expenseHeaderAmount?.classes()).toContain('whitespace-nowrap')
     expect(expenseHeaderAmount?.classes()).toContain('tabular-nums')
     expect(expenseHeaderAmount?.classes()).not.toContain('truncate')
-    expect(expenseHeaderAmount?.attributes('title')).toBe('$12,649.00')
+    expect(expenseHeaderAmount?.attributes('title')).toBe('NT$ 12,649')
     const expenseRow = cards[1].find('div.cursor-pointer')
     const expenseDescription = expenseRow.findAll('p').find(element => element.text() === activityExpense.description)
     expect(expenseDescription?.classes()).toContain('truncate')
@@ -473,7 +474,7 @@ describe('Dashboard reliability states', () => {
     summaryRequest.resolve(summary)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('$0.00')
+    expect(wrapper.text()).toContain('NT$ 0')
     expect(wrapper.text()).toContain('NT$ 0')
     expect(wrapper.text()).toContain('—')
     const emptyDescription = wrapper.findAll('p').find(element => element.text() === '—' && element.attributes('title') === '—')

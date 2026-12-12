@@ -95,7 +95,7 @@ def test_dashboard_partial_failure(mocked_page: Page) -> None:
     mocked_page.route("**/api/installments**", installments_failure)
     mocked_page.goto("/dashboard")
 
-    expect(mocked_page.get_by_text("提款合計")).to_be_visible()
+    expect(mocked_page.get_by_text("提款合計", exact=True)).to_be_visible()
     expect(mocked_page.get_by_role("alert")).to_contain_text("Credit card transactions unavailable")
 
 
@@ -198,7 +198,7 @@ def _wait_dashboard_layout_data(page: Page, context: dict[str, Any]) -> None:
     expect(page.get_by_text("1 期（一次付清）", exact=True), message).to_be_visible()
     activity_cards = page.get_by_test_id("dashboard-activity-card")
     expect(activity_cards, message).to_have_count(3)
-    for index, amount in enumerate(("$500,000,000.00", "$500,000,000.00", "$123,456,789.00")):
+    for index, amount in enumerate(("NT$ 500,000,000", "NT$ 500,000,000", "NT$ 123,456,789")):
         card = activity_cards.nth(index)
         expect(card, message).to_be_visible()
         expect(card.get_by_test_id("dashboard-activity-header"), message).to_be_visible()
@@ -208,7 +208,7 @@ def _wait_dashboard_layout_data(page: Page, context: dict[str, Any]) -> None:
         expect(header_amount, message).to_have_text(amount)
         expect(card.locator("div.cursor-pointer"), message).to_have_count(1)
     withdrawal_row = activity_cards.nth(0).locator("div.cursor-pointer")
-    expect(withdrawal_row.get_by_text("$500,000,000.00", exact=True), message).to_be_visible()
+    expect(withdrawal_row.get_by_text("NT$ 500,000,000", exact=True), message).to_be_visible()
     expense_row = activity_cards.nth(1).locator("div.cursor-pointer")
     expect(expense_row.get_by_text("NT$ 500,000,000", exact=True), message).to_be_visible()
     credit_card = activity_cards.nth(2)
@@ -341,7 +341,7 @@ def _collect_dashboard_layout_metrics(page: Page, context: dict[str, Any]) -> di
             const creditHeaderNonSummaryCells = [...creditTableHeader?.children ?? []].filter(child => child.textContent?.trim() !== '項目 / 摘要').map(box);
             const creditNonSummaryCells = [...creditRow?.children ?? []].filter(child => child !== creditSummary).map(box);
             const withdrawalRow = cards[0]?.querySelector('div.cursor-pointer');
-            const withdrawalAmount = cards[0]?.querySelector('[data-testid="dashboard-withdrawal-amount"]') ?? [...withdrawalRow?.querySelectorAll('span') ?? []].find(span => span.textContent?.trim() === '$500,000,000.00');
+            const withdrawalAmount = cards[0]?.querySelector('[data-testid="dashboard-withdrawal-amount"]') ?? [...withdrawalRow?.querySelectorAll('span') ?? []].find(span => span.textContent?.trim() === 'NT$ 500,000,000');
             const withdrawalRowCells = [...withdrawalRow?.children ?? []].map(box);
             const expenseRow = cards[1]?.querySelector('div.cursor-pointer');
             const expenseDescription = expenseRow?.querySelector('p.truncate');

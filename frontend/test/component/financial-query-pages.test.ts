@@ -7,6 +7,8 @@ import ExpensesPage from '../../src/pages/expenses/index.vue'
 import WithdrawalsPage from '../../src/pages/withdrawals/index.vue'
 import InstallmentsPage from '../../src/pages/installments/index.vue'
 import SnapshotsPage from '../../src/pages/snapshots/index.vue'
+import { useWorkspacePreferences } from '../../src/composables/useWorkspacePreferences'
+import { getPresetRange } from '../../src/utils/dateRange'
 
 /** 讓路由、mock 回應與畫面更新完成後再斷言。 */
 async function flush(): Promise<void> {
@@ -114,5 +116,35 @@ describe('financial list pages read conditions from the URL', () => {
     expect(list.mock.calls[0][0].startDate).not.toBe('2024-01-01')
     expect(router.currentRoute.value.query.startDate).toBe(list.mock.calls[0][0].startDate)
     wrapper.unmount()
+  })
+})
+
+describe('default period preference in the query priority', () => {
+  afterEach(() => {
+    useWorkspacePreferences().reset()
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  const emptyWithdrawals = { items: [], total: 0, page: 1, pageSize: 15, summary: { count: 0, totalAmount: 0, averageAmount: 0, maxAmount: 0, baseCurrency: 'TWD' as const, exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true, totalAmountInBaseCurrency: 0 } }
+
+  it('applies the preferred period only after an explicit URL and the recent conditions', async () => {
+    mockReferenceData()
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date())
+    const last30 = getPresetRange('last30Days', today)
+    useWorkspacePreferences().update({ defaultPeriod: 'last30Days' })
+    const list = vi.spyOn(api.withdrawals, 'list').mockResolvedValue(emptyWithdrawals)
+
+    const preferred = await mountAt('/withdrawals')
+    expect(list.mock.calls.at(-1)?.[0]).toMatchObject({ startDate: last30.start, endDate: last30.end })
+    preferred.wrapper.unmount()
+
+    const explicit = await mountAt('/withdrawals?startDate=2026-10-01&endDate=2026-10-31')
+    expect(list.mock.calls.at(-1)?.[0]).toMatchObject({ startDate: '2026-10-01', endDate: '2026-10-31' })
+    explicit.wrapper.unmount()
+
+    const recent = await mountAt('/withdrawals')
+    expect(list.mock.calls.at(-1)?.[0]).toMatchObject({ startDate: '2026-10-01', endDate: '2026-10-31' })
+    recent.wrapper.unmount()
   })
 })

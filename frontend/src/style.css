@@ -358,3 +358,26 @@ body {
     justify-content: flex-end;
   }
 }
+
+/*
+ * 資訊密度：根元素 data-density 由使用者偏好決定（含對話框等 portal 內容）。
+ * 緊湊模式只縮減卡片與表格列的留白；按鈕、輸入框的 min-h-11 觸控尺寸與字級不變。
+ * 這些規則刻意不放進 layer，才能覆蓋頁面上既有的 p-6、py-3 等 utility。
+ */
+:root {
+  --card-padding: 1.5rem;
+}
+
+[data-density='compact'] {
+  --card-padding: 1rem;
+}
+
+[data-density='compact'] :is(td, th) {
+  padding-top: 0.375rem;
+  padding-bottom: 0.375rem;
+}
+
+/* 表格中右對齊的欄位多為金額，使用等寬數字讓位數對齊。 */
+:is(td, th).text-right {
+  font-variant-numeric: tabular-nums;
+}

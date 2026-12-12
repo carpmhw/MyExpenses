@@ -41,7 +41,7 @@ export function mountWithAppProviders<T extends Component>(
     formatDateTime: (value: string | Date) => typeof value === 'string' ? value : value.toISOString(),
   }
   const toast = { success: () => undefined, error: () => undefined }
-  const darkMode = { isDark: ref(false), toggle: () => undefined }
+  const darkMode = { isDark: ref(false), preference: ref('system'), storageAvailable: ref(true), toggle: () => undefined, setPreference: () => undefined }
 
   return mount(component, {
     ...options,

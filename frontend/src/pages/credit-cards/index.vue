@@ -13,6 +13,7 @@ import Icon from '../../components/ui/Icon.vue'
 import { formatMoney } from '../../utils/format'
 import { CARD_NETWORK_OPTIONS, formatOptionalCreditCardText, normalizeOptionalCreditCardField } from '../../utils/creditCard'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useTransactionDefaults } from '../../composables/useTransactionDefaults'
 
@@ -26,6 +27,7 @@ const saving = ref(false)
 const pagination = usePagination(1, 15)
 
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<CreditCard | null>(null)
 const form = ref({ bankName: '', lastFourDigits: '', cardNetwork: '', statementDay: 1, dueDay: 1, creditLimit: 0, notes: '' })
 
@@ -68,12 +70,14 @@ async function fetchList() {
 }
 
 function openCreate() {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = null
   form.value = { bankName: '', lastFourDigits: '', cardNetwork: '', statementDay: 1, dueDay: 1, creditLimit: 0, notes: '' }
   modalOpen.value = true
 }
 
 function openEdit(item: CreditCard) {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = item
   form.value = {
     bankName: item.bankName,

@@ -10,11 +10,13 @@ import ConfirmDialog from '../../components/ui/ConfirmDialog.vue'
 import Icon from '../../components/ui/Icon.vue'
 import TransactionForm from '../../components/transactions/TransactionForm.vue'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { formatMoney } from '../../utils/format'
 import { getCurrentMonthRange } from '../../utils/timezone'
 import { validateDateRange, type DateRange } from '../../utils/dateRange'
 import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
 import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
@@ -86,6 +88,7 @@ function clearFilters() {
 }
 
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<Transaction | null>(null)
 const form = ref<TransactionFormValues>(createInitialTransactionForm(timeZone.getToday(), categories.value))
 const formKey = ref(0)
@@ -254,14 +257,14 @@ function queryErrorMessage(error: unknown): string {
   return error instanceof ApiError ? error.userMessage : '交易資料載入失敗，請重試。'
 }
 
-// 取得設定時區中的預設交易起始日期。
+// 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultStartDate() {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).start
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).start
 }
 
-// 取得設定時區中的預設交易結束日期。
+// 預設迄日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultEndDate() {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).end
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
 // 載入交易表單使用的分類選項並保留失敗狀態。
@@ -292,6 +295,7 @@ onScopeDispose(() => {
 
 // 重置交易表單並開始一次新的建立操作；快速新增指定類型時不改動目前的收支分頁與列表篩選。
 function openCreate(type?: TransactionType) {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = null
   form.value = createInitialTransactionForm(
     timeZone.getToday(),
@@ -310,6 +314,7 @@ function openCreate(type?: TransactionType) {
 
 // 將伺服器交易載入編輯表單並清除殘留的建立狀態。
 function openEdit(item: Transaction) {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = item
   form.value = createTransactionFormFromItem(item)
   draftNotices.value = []
@@ -324,6 +329,7 @@ function openEdit(item: Transaction) {
 
 // 以既有一般交易建立新增草稿；editingItem 保持為空，因此只會送出 create 命令。
 function openCopy(item: Transaction) {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = null
   const copy = createTransactionCopy(item, timeZone.getToday(), categories.value, paymentMethods.value)
   form.value = copy.values

@@ -14,11 +14,13 @@ import Icon from '../../components/ui/Icon.vue'
 import QueryState from '../../components/ui/QueryState.vue'
 import { formatMoney } from '../../utils/format'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { formatDateOnly, getCurrentMonthRange, isDateOnlyBefore } from '../../utils/timezone'
 import { describeDueDate, validateDateRange, type DateRange } from '../../utils/dateRange'
 import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
 import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { createIdempotencyKeyState } from '../../utils/idempotency'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
@@ -36,13 +38,13 @@ const creditCardGuard = createLatestRequestGuard()
 const pagination = usePagination(1, 15)
 
 
-// 回傳設定時區中的信用卡交易預設起始日期。
+// 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultStartDate(): string {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).start
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).start
 }
-// 回傳設定時區中的信用卡交易預設結束日期。
+// 預設迄日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultEndDate(): string {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).end
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
 // 篩選與網址同步；網址鍵沿用 startDate/endDate，送 API 時再轉成 dateStart/dateEnd。
@@ -138,6 +140,7 @@ const saving = computed(() => mutation.status.value === 'submitting' || deleteMu
 
 
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<Installment | null>(null)
 const MAX_INSTALLMENT_PERIODS = 60
 const form = ref({
@@ -168,6 +171,7 @@ const confirmOpen = ref(false)
 const deletingId = ref<number | null>(null)
 
 const paymentConfirmOpen = ref(false)
+useAmountEditorLock(paymentConfirmOpen)
 const payingPaymentId = ref<number | null>(null)
 const markingAsPaid = ref(true)
 const paidDate = ref(timeZone.getToday())
@@ -327,6 +331,7 @@ async function fetchCreditCards(signal?: AbortSignal): Promise<boolean> {
 
 // 重設 standalone 信用卡交易表單並開始新的邏輯送出。
 function openCreate(): void {
+  if (!guardAmountEdit(toast.error)) return
   standaloneInstallmentIdempotency.clear()
   editingItem.value = null
   form.value = {
@@ -350,6 +355,7 @@ function handleModalOpenChange(open: boolean): void {
 
 // 補齊歷史卡片選項與付款預覽，再載入編輯表單，不先進行 optimistic 變更。
 function openEdit(item: Installment): void {
+  if (!guardAmountEdit(toast.error)) return
   formDefault.close()
   if (item.card?.id === item.cardId && !creditCards.value.some(card => card.id === item.cardId)) {
     creditCards.value.push(item.card)
@@ -446,6 +452,7 @@ function openSchedule(item: Installment): void {
 
 // 以明確目標狀態開啟付款確認視窗，而不是依賴 toggle。
 function confirmMarkPayment(paymentId: number, isPaid: boolean): void {
+  if (!guardAmountEdit(toast.error)) return
   payingPaymentId.value = paymentId
   markingAsPaid.value = !isPaid
   paidDate.value = timeZone.getToday()

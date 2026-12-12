@@ -17,6 +17,7 @@ import { createDefaultSnapshotDateRange, hasCompleteNetWorthBasis } from '../../
 import { validateDateRange, type DateRange } from '../../utils/dateRange'
 import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
 import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { usePagination } from '../../composables/usePagination'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { getSystemDateParts } from '../../utils/timezone'
@@ -44,8 +45,14 @@ const timeZone = useTimeZone()
 const darkMode = inject<{ isDark: { value: boolean } }>('darkMode')!
 
 const pagination = usePagination(1, 15)
-// 預設最近一年，最多 5 年；網址鍵與其他頁一致為 startDate/endDate，送 API 時沿用 dateStart/dateEnd 與既有時間點轉換。
-const defaultSnapshotRange = () => createDefaultSnapshotDateRange(new Date(), timeZone.timeZoneId.value)
+// 預設最近一年（使用者設定預設查詢期間時改用該捷徑），最多 5 年；網址鍵與其他頁一致為 startDate/endDate，送 API 時沿用 dateStart/dateEnd 與既有時間點轉換。
+const defaultSnapshotRange = () => {
+  const range = resolveDefaultPeriod(timeZone.getToday(), () => {
+    const pageDefault = createDefaultSnapshotDateRange(new Date(), timeZone.timeZoneId.value)
+    return { start: pageDefault.dateStart, end: pageDefault.dateEnd }
+  })
+  return { dateStart: range.start, dateEnd: range.end }
+}
 const { startDate: dateStart, endDate: dateEnd, reset: resetQueryState } = useRouteQueryState({
   scope: 'snapshots',
   page: pagination.page,

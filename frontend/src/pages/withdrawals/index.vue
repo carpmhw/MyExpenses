@@ -11,11 +11,13 @@ import Input from '../../components/ui/Input.vue'
 import Select from '../../components/ui/Select.vue'
 import Icon from '../../components/ui/Icon.vue'
 import { usePagination } from '../../composables/usePagination'
+import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { formatCurrency } from '../../utils/format'
 import { getCurrentMonthRange } from '../../utils/timezone'
 import { validateDateRange, type DateRange } from '../../utils/dateRange'
 import DateRangeFilter from '../../components/ui/DateRangeFilter.vue'
 import { queryFields, useRouteQueryState } from '../../composables/useRouteQueryState'
+import { resolveDefaultPeriod } from '../../composables/useWorkspacePreferences'
 import { useTimeZone } from '../../composables/useTimeZone'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useFormDefault } from '../../composables/useFormDefault'
@@ -73,6 +75,7 @@ watch(() => withdrawalQuery.data.value?.total, total => {
 
 
 const modalOpen = ref(false)
+useAmountEditorLock(modalOpen)
 const editingItem = ref<Withdrawal | null>(null)
 const form = ref({
   amount: 0,
@@ -137,18 +140,19 @@ const formErrors = computed(() => {
   return errs
 })
 
-// 取得系統時區目前月份的第一天。
+// 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultStartDate() {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).start
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).start
 }
 
-// 取得系統時區目前月份的最後一天。
+// 預設迄日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultEndDate() {
-  return getCurrentMonthRange(new Date(), timeZone.timeZoneId.value).end
+  return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
 // 建立空白的新增提款表單，再安全載入伺服器固定預設。
 function openCreate() {
+  if (!guardAmountEdit(toast.error)) return
   editingItem.value = null
   form.value = {
     amount: 0,
@@ -162,6 +166,7 @@ function openCreate() {
 
 // 保留歷史帳戶的可見選項，再將指定提款資料帶入編輯表單。
 function openEdit(item: Withdrawal) {
+  if (!guardAmountEdit(toast.error)) return
   formDefault.close()
   if (item.bankAccount?.id === item.bankAccountId && !bankAccounts.value.some(account => account.id === item.bankAccountId)) {
     bankAccounts.value.push(item.bankAccount)
