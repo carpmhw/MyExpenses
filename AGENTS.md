@@ -1,6 +1,6 @@
 # MyExpenses 開發代理指南
 
-本文件適用於整個 repository。若子目錄有更具體的 `AGENTS.md`，修改該目錄時一併遵循。實作細節以目前程式碼、測試與設定檔為準；調整架構或開發指令時同步更新本文件。
+本文件適用於整個 repository，補充全域 `AGENTS.md` 未涵蓋的專案規範；子目錄有更具體的 `AGENTS.md` 時一併遵循。實作細節以目前程式碼、測試與設定檔為準；調整架構或開發指令時同步更新本文件。
 
 ## 專案定位與目錄
 
@@ -27,8 +27,8 @@ MyExpenses 是單一 owner、自架式的個人財務管理系統，涵蓋收支
 
 ## 協作與程式碼規範
 
-- 回覆、文件與新增註解使用繁體中文；程式識別字沿用英文及周邊命名方式。
-- 新增或修改的函數、方法與建構式須以繁體中文註解說明意圖、取捨及必要的契約或副作用；簡單的屬性 getter 與測試案例除外。C# 優先使用 XML `<summary>`；TypeScript／Vue 使用 JSDoc 或簽章正上方的註解；Python 使用 docstring。
+- 文件使用繁體中文；程式識別字沿用英文及周邊命名方式。
+- 函數註解格式：C# 使用 XML `<summary>`；TypeScript／Vue 使用 JSDoc；Python 使用 docstring。必要時一併說明契約或副作用。
 - 修改前先執行 `git status --short`，辨識既有使用者變更；不要覆寫、回退或清理與任務無關的內容。
 - 優先沿用現有服務、composable、元件與測試模式，保持變更聚焦。避免為單一功能加入新的框架或平行的基礎設施。
 - C# 沿用 nullable、file-scoped namespace、非同步 I/O 與既有 DI 模式；TypeScript／Vue 沿用 `<script setup lang="ts">`、Composition API 及周邊格式。
@@ -140,7 +140,7 @@ dotnet run --urls http://localhost:5000
 - `frontend test` 包含 `test:node`（`test/*.test.ts`）與 `test:vitest`（`test/unit/`、`test/component/`）；只執行其中一個不等於通過全部前端測試。目前沒有 `npm run lint`。
 - 只驗證局部時可先執行單一測試，例如 `dotnet test backend/MyExpenses.Api.Tests/MyExpenses.Api.Tests.csproj --filter "FullyQualifiedName~StockLedger"`、`npm --prefix frontend run test:vitest -- test/component/<name>.test.ts`、`node --test frontend/test/<name>.test.ts`；完成前仍須執行該範圍的完整指令。
 - 前端與 MCP 的 CI 都執行 `npm audit --audit-level=moderate`；修改任一 Node.js 專案的依賴時，在該專案執行相同檢查。
-- 本專案 E2E 使用 Firefox，不依全域慣例改裝 Chromium。`playwright` 與 `pytest-playwright` 精確固定於 `browser-tests/pyproject.toml`。升級前先說明版本差異並取得使用者同意，再同步 `uv.lock`、確認 `--base-url` 仍可用，並依上方指令重裝 Firefox。
+- 本專案 E2E 使用 Firefox，不依全域慣例改裝 Chromium；版本固定於 `browser-tests/pyproject.toml`。經同意升級時同步 `uv.lock`、確認 `--base-url` 仍可用，並依上方指令重裝 Firefox。
 - 一般 E2E 以 `127.0.0.1:5199` 啟動 Vite 並攔截 API，不需 backend。Real-stack 須另啟 Docker backend 並執行 `E2E_REAL=1 npm --prefix frontend run test:e2e:real`。啟動、port 占用與程序清理見 `browser-tests/README.md`，不得終止其他開發程序。
 - 元件與瀏覽器測試優先依角色、可存取名稱或欄位標籤定位，避免依賴 Lucide 的 SVG class 等實作細節。
 - 完整部署 smoke 使用 `sh scripts/smoke-deployment.sh local`、`lan` 或 `remote`，先確認所選模式的環境設定；已有映像可設定 `SMOKE_SKIP_BUILD=1`。
@@ -159,4 +159,4 @@ dotnet run --urls http://localhost:5000
 1. 核對需求、相關呼叫端及受影響的領域契約，必要時同步 README／MCP 文件。
 2. 依上表執行適用的檢查並核對輸出；純文件變更只需核對路徑、指令及下列 Git 檢查。
 3. 檢查 `git diff --check`、`git diff` 與 `git status --short`，確認沒有非預期檔案或敏感資料。
-4. 以繁體中文摘要修改檔案、行為、實際執行的檢查與結果，說明未執行或受阻的適用檢查。只有使用者明確要求時才 commit、push 或建立 PR。
+4. 摘要修改檔案、行為、實際執行的檢查與結果，說明未執行或受阻的適用檢查。只有使用者明確要求時才 commit、push 或建立 PR。
