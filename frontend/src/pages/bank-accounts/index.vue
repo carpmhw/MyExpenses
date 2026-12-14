@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, inject, watch, onMounted } from 'vue'
-import { api, request } from '../../api'
+import { ApiError, api, request } from '../../api'
 import type { BankAccountListItem, BankAccountListResponse, CurrencyCode } from '../../types'
 import Card from '../../components/ui/Card.vue'
 import Button from '../../components/ui/Button.vue'
@@ -138,7 +138,7 @@ function openEdit(item: BankAccountListItem) {
   modalOpen.value = true
 }
 
-// 驗證並提交新增或編輯帳戶資料。
+// 驗證並提交新增或編輯帳戶資料；編輯時帶回載入時的 updatedAt，提款等操作已更新帳戶時由後端拒絕，避免舊表單覆寫新餘額。
 async function save() {
   const errs = formErrors.value
   if (Object.keys(errs).length > 0) return
@@ -146,7 +146,7 @@ async function save() {
   saving.value = true
   try {
     if (editingItem.value) {
-      await api.bankAccounts.update(editingItem.value.id, form.value)
+      await api.bankAccounts.update(editingItem.value.id, { ...form.value, updatedAt: editingItem.value.updatedAt })
       toast.success('帳戶已更新')
     } else {
       await api.bankAccounts.create(form.value)
@@ -155,6 +155,12 @@ async function save() {
     modalOpen.value = false
     await fetchList()
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409) {
+      toast.error('帳戶已被其他操作（例如提款）更新，請重新開啟編輯後再儲存')
+      modalOpen.value = false
+      await fetchList()
+      return
+    }
     toast.error(e instanceof Error ? e.message : '儲存失敗')
   } finally {
     saving.value = false

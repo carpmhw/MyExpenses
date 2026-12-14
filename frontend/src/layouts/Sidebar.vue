@@ -59,7 +59,7 @@ const navGroups = [
   { label: '日常記帳', items: [
     { label: '儀表板', icon: LayoutDashboard, route: '/dashboard' },
     { label: '交易明細', icon: Receipt, route: '/transactions' },
-    { label: '提款紀錄', icon: Banknote, route: '/withdrawals' },
+    { label: '提款與轉帳', icon: Banknote, route: '/withdrawals' },
     { label: '信用卡交易', icon: CreditCard, route: '/installments' },
   ] },
   { label: '資產管理', items: [

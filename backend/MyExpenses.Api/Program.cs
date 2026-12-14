@@ -66,6 +66,11 @@ var backupOptions = new SqliteBackupOptions
     RetentionLimit = builder.Configuration.GetValue("SqliteBackup:RetentionLimit", 7),
 };
 builder.Services.AddSingleton(new SqliteBackupService(backupOptions));
+// 舊信用卡帳單退役：非空資料須先匯出至版本庫外並由維運人員以雜湊確認，否則不套用刪表 migration。
+var creditCardBillRetirement = new CreditCardBillRetirementOptions();
+builder.Configuration.GetSection(CreditCardBillRetirementOptions.SectionName).Bind(creditCardBillRetirement);
+creditCardBillRetirement.ExportDirectory ??= backupDirectory;
+builder.Services.AddSingleton(creditCardBillRetirement);
 builder.Services.AddSingleton<DatabaseStartupCoordinator>();
 // 將 coordinator 的唯讀 readiness 狀態提供給匿名 readiness endpoint。
 builder.Services.AddSingleton<IStartupReadiness>(services =>
@@ -227,6 +232,7 @@ builder.Services.AddSingleton<IExchangeRateService>(services =>
         services.GetRequiredService<TimeProvider>()));
 builder.Services.AddScoped<InstallmentCommandService>();
 builder.Services.AddScoped<TransactionCommandService>();
+builder.Services.AddScoped<WithdrawalCommandService>();
 builder.Services.AddScoped<ConsumptionQueryService>();
 builder.Services.AddScoped<PeriodSummaryContentBuilder>();
 builder.Services.AddScoped<PeriodSummaryWorkflow>();
@@ -300,7 +306,6 @@ app.MapInstallmentEndpoints();
 app.MapCreditCardEndpoints();
 app.MapAgentContextEndpoints();
 app.MapConsumptionEndpoints();
-app.MapCreditCardBillEndpoints();
 app.MapBankAccountEndpoints();
 app.MapStockEndpoints();
 app.MapStockTransactionEndpoints();

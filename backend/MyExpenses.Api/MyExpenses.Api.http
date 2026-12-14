@@ -362,52 +362,6 @@ DELETE {{MyExpenses.Api_HostAddress}}/api/credit-cards/1
 
 
 ### ========================================
-###  Credit Card Bill Endpoints
-### ========================================
-
-### GET /api/credit-card-bills - 列表（支援篩選）
-GET {{MyExpenses.Api_HostAddress}}/api/credit-card-bills
-Accept: application/json
-
-### GET /api/credit-card-bills?cardId=1&isPaid=false
-GET {{MyExpenses.Api_HostAddress}}/api/credit-card-bills?cardId=1&isPaid=false
-Accept: application/json
-
-### GET /api/credit-card-bills/{id} - 單筆查詢
-GET {{MyExpenses.Api_HostAddress}}/api/credit-card-bills/1
-Accept: application/json
-
-### POST /api/credit-card-bills - 新增
-POST {{MyExpenses.Api_HostAddress}}/api/credit-card-bills
-Content-Type: application/json
-
-{
-  "cardId": 1,
-  "period": "2026-06",
-  "totalAmount": 5000.00,
-  "paidAmount": 0,
-  "dueDate": "2026-07-10",
-  "isPaid": false
-}
-
-### PUT /api/credit-card-bills/{id} - 更新
-PUT {{MyExpenses.Api_HostAddress}}/api/credit-card-bills/1
-Content-Type: application/json
-
-{
-  "cardId": 1,
-  "period": "2026-06",
-  "totalAmount": 4800.00,
-  "paidAmount": 4800.00,
-  "dueDate": "2026-07-10",
-  "isPaid": true
-}
-
-### DELETE /api/credit-card-bills/{id} - 刪除
-DELETE {{MyExpenses.Api_HostAddress}}/api/credit-card-bills/1
-
-
-### ========================================
 ###  Installment Endpoints
 ### ========================================
 
@@ -417,6 +371,18 @@ Accept: application/json
 
 ### GET /api/installments?cardId=1&status=Active
 GET {{MyExpenses.Api_HostAddress}}/api/installments?cardId=1&status=Active
+Accept: application/json
+
+### GET /api/installments/unpaid-groups - 未繳應付款（按卡片與截止月份彙總，系統估算非銀行帳單）
+GET {{MyExpenses.Api_HostAddress}}/api/installments/unpaid-groups
+Accept: application/json
+
+### GET /api/installments/unpaid-groups?cardId=1 - 指定信用卡
+GET {{MyExpenses.Api_HostAddress}}/api/installments/unpaid-groups?cardId=1
+Accept: application/json
+
+### GET /api/installments/unpaid-items?cardId=1&dueMonth=2026-07 - 群組明細（省略 dueMonth 為未定期限組）
+GET {{MyExpenses.Api_HostAddress}}/api/installments/unpaid-items?cardId=1&dueMonth=2026-07
 Accept: application/json
 
 ### GET /api/installments/{id} - 單筆查詢
@@ -503,41 +469,61 @@ DELETE {{MyExpenses.Api_HostAddress}}/api/stocks/1
 ###  Withdrawal Endpoints
 ### ========================================
 
-### GET /api/withdrawals - 分頁列表（支援日期篩選）
+### GET /api/withdrawals - 分頁列表（日期、類型、帳戶、信用卡可組合篩選；摘要為完整篩選結果）
 GET {{MyExpenses.Api_HostAddress}}/api/withdrawals?page=1&pageSize=20
 Accept: application/json
 
-### GET /api/withdrawals?startDate=2026-01-01&endDate=2026-12-31
-GET {{MyExpenses.Api_HostAddress}}/api/withdrawals?startDate=2026-01-01&endDate=2026-12-31
+### GET /api/withdrawals?startDate=2026-07-01&endDate=2026-07-31&kind=CardTransfer&bankAccountId=1&cardId=1
+GET {{MyExpenses.Api_HostAddress}}/api/withdrawals?startDate=2026-07-01&endDate=2026-07-31&kind=CardTransfer&bankAccountId=1&cardId=1
 Accept: application/json
 
-### GET /api/withdrawals/{id} - 單筆查詢
+### GET /api/withdrawals/{id} - 單筆查詢（含帳戶現況與匯款結清明細）
 GET {{MyExpenses.Api_HostAddress}}/api/withdrawals/1
 Accept: application/json
 
-### POST /api/withdrawals - 新增
+### POST /api/withdrawals - 新增 ATM 提款（依帳戶原幣扣款；必須帶 Idempotency-Key，結果不明時以同鍵同內容重試）
 POST {{MyExpenses.Api_HostAddress}}/api/withdrawals
 Content-Type: application/json
+Idempotency-Key: 6f1c3c1e-2b7a-4e55-9b8f-0d7e2b4a9c01
 
 {
+  "kind": "Atm",
   "amount": 5000.00,
-  "date": "2026-06-21",
+  "date": "2026-07-01",
   "description": "ATM 提款",
   "bankAccountId": 1
 }
 
-### PUT /api/withdrawals/{id} - 更新
+### POST /api/withdrawals - 網路匯款繳卡費（僅 TWD 帳戶；非零差額或負餘額先回 409 confirmation_required，確認後帶回相同數值）
+POST {{MyExpenses.Api_HostAddress}}/api/withdrawals
+Content-Type: application/json
+Idempotency-Key: 0a9e7c55-6d3f-4f1b-8a2e-5c4b3d2e1f00
+
+{
+  "kind": "CardTransfer",
+  "amount": 7000.00,
+  "date": "2026-07-10",
+  "description": "七月卡費",
+  "bankAccountId": 1,
+  "cardId": 1,
+  "dueMonth": "2026-07",
+  "installmentPaymentIds": [11, 12],
+  "expectedSelectedTotal": 7090.00,
+  "confirmedDifference": -90.00
+}
+
+### PUT /api/withdrawals/{id} - 更新 ATM（同步紀錄依差額或換帳戶調整餘額；匯款只可改 description）
 PUT {{MyExpenses.Api_HostAddress}}/api/withdrawals/1
 Content-Type: application/json
 
 {
-  "amount": 10000.00,
-  "date": "2026-06-21",
-  "description": "櫃檯提款",
+  "amount": 6000.00,
+  "date": "2026-07-01",
+  "description": "ATM 提款",
   "bankAccountId": 1
 }
 
-### DELETE /api/withdrawals/{id} - 刪除
+### DELETE /api/withdrawals/{id} - 刪除（同步紀錄加回實付，匯款同時還原所選期款）
 DELETE {{MyExpenses.Api_HostAddress}}/api/withdrawals/1
 
 

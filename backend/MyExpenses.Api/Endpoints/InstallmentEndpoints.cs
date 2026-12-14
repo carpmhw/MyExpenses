@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using MyExpenses.Api.Data;
 using MyExpenses.Api.Models;
 using MyExpenses.Api.Models.Requests;
+using MyExpenses.Api.Models.Responses;
 using MyExpenses.Api.Services;
 
 namespace MyExpenses.Api.Endpoints;
@@ -37,6 +38,26 @@ public static class InstallmentEndpoints
 
         var group = app.MapGroup("/api/installments");
 
+        group.MapGet("/unpaid-groups", async (int? cardId, AppDbContext db, CancellationToken cancellationToken) =>
+            Results.Ok(await GetUnpaidGroupsAsync(cardId, db, cancellationToken)))
+            .RequireApiTokenScope(ApiTokenScopes.TransactionsRead);
+
+        group.MapGet("/unpaid-items", async (
+            int? cardId,
+            string? dueMonth,
+            AppDbContext db,
+            CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                return Results.Ok(await GetUnpaidItemsAsync(cardId, dueMonth, db, cancellationToken));
+            }
+            catch (FinancialCommandException exception)
+            {
+                return ToProblem(exception);
+            }
+        }).RequireApiTokenScope(ApiTokenScopes.TransactionsRead);
+
         group.MapGet("/", async (
             int? page,
             int? pageSize,
@@ -66,6 +87,7 @@ public static class InstallmentEndpoints
                 .Include(item => item.Transaction).ThenInclude(item => item!.PaymentMethod)
                 .Include(item => item.Card)
                 .Include(item => item.Payments.OrderBy(payment => payment.Period))
+                .ThenInclude(payment => payment.WithdrawalLink)
                 .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
 
             return installment is not null ? Results.Ok(installment) : Results.NotFound();
@@ -116,6 +138,16 @@ public static class InstallmentEndpoints
             var installment = await db.Installments.FindAsync([id], cancellationToken);
             if (installment is null)
                 return Results.NotFound();
+            var linkedWithdrawalId = await db.WithdrawalPayments
+                .Where(link => link.InstallmentPayment.InstallmentId == id)
+                .Select(link => (int?)link.WithdrawalId)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (linkedWithdrawalId.HasValue)
+            {
+                return ToProblem(InstallmentCommandService.TransferLinkedError(
+                    "此分期有期款由網路匯款結清，請先刪除對應匯款",
+                    linkedWithdrawalId));
+            }
 
             db.Installments.Remove(installment);
             await db.SaveChangesAsync(cancellationToken);
@@ -186,6 +218,7 @@ public static class InstallmentEndpoints
             .Include(installment => installment.Transaction)
             .Include(installment => installment.Card)
             .Include(installment => installment.Payments.OrderBy(payment => payment.Period))
+            .ThenInclude(payment => payment.WithdrawalLink)
             .OrderByDescending(installment => installment.PurchaseDate)
             .ThenByDescending(installment => installment.CreatedAt)
             .ThenByDescending(installment => installment.Id)
@@ -253,13 +286,106 @@ public static class InstallmentEndpoints
 
     /// <summary>Maps an expected financial command failure to a safe ProblemDetails response.</summary>
     private static IResult ToProblem(FinancialCommandException exception)
-        => Results.Problem(
-            statusCode: exception.StatusCode,
-            title: exception.Title,
-            detail: exception.Detail,
-            extensions: exception.Code is null
-                ? null
-                : new Dictionary<string, object?> { ["code"] = exception.Code });
+        => exception.ToProblem();
+
+    /// <summary>
+    /// 以全部未繳期款按卡片及截止年月彙總；未定截止日者另成一組且排在最後，
+    /// 依最早截止日、卡片與月份穩定排序，不受刷卡日或任何列表分頁影響。
+    /// </summary>
+    public static async Task<UnpaidPaymentGroupsResponse> GetUnpaidGroupsAsync(
+        int? cardId,
+        AppDbContext db,
+        CancellationToken cancellationToken = default)
+    {
+        var query = db.InstallmentPayments.AsNoTracking().Where(payment => !payment.IsPaid);
+        if (cardId.HasValue)
+            query = query.Where(payment => payment.Installment.CardId == cardId.Value);
+        var rows = await query
+            .Select(payment => new
+            {
+                payment.Amount,
+                payment.DueDate,
+                payment.Installment.CardId,
+                CardBankName = payment.Installment.Card == null ? null : payment.Installment.Card.BankName,
+                CardLastFourDigits = payment.Installment.Card == null ? null : payment.Installment.Card.LastFourDigits,
+            })
+            .ToListAsync(cancellationToken);
+
+        var groups = rows
+            .GroupBy(row => (row.CardId, DueMonth: row.DueDate.HasValue ? row.DueDate.Value.ToString("yyyy-MM") : null))
+            .Select(group => new UnpaidPaymentGroup(
+                group.Key.CardId,
+                group.First().CardBankName,
+                group.First().CardLastFourDigits,
+                group.Key.DueMonth,
+                group.Min(row => row.DueDate),
+                group.Count(),
+                group.Sum(row => row.Amount)))
+            .OrderBy(group => group.EarliestDueDate.HasValue ? 0 : 1)
+            .ThenBy(group => group.EarliestDueDate)
+            .ThenBy(group => group.CardId ?? int.MaxValue)
+            .ThenBy(group => group.DueMonth, StringComparer.Ordinal)
+            .ToList();
+
+        return new UnpaidPaymentGroupsResponse(
+            groups,
+            groups.Count,
+            rows.Count,
+            rows.Sum(row => row.Amount));
+    }
+
+    /// <summary>
+    /// 回傳指定卡片與截止年月的全部未繳期款；省略 dueMonth 代表未定期限組，省略 cardId 代表未綁卡分期。
+    /// </summary>
+    public static async Task<UnpaidPaymentItemsResponse> GetUnpaidItemsAsync(
+        int? cardId,
+        string? dueMonth,
+        AppDbContext db,
+        CancellationToken cancellationToken = default)
+    {
+        var query = db.InstallmentPayments.AsNoTracking()
+            .Where(payment => !payment.IsPaid && payment.Installment.CardId == cardId);
+        if (dueMonth is null)
+        {
+            query = query.Where(payment => !payment.DueDate.HasValue);
+        }
+        else
+        {
+            if (dueMonth.Length != 7 || !DateOnly.TryParseExact(
+                    dueMonth + "-01",
+                    "yyyy-MM-dd",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out var monthStart))
+            {
+                throw new FinancialCommandException(400, "Invalid financial query", "截止月份格式必須為 yyyy-MM");
+            }
+            var monthEnd = monthStart.AddMonths(1).AddDays(-1);
+            query = query.Where(payment =>
+                payment.DueDate.HasValue
+                && payment.DueDate.Value >= monthStart
+                && payment.DueDate.Value <= monthEnd);
+        }
+
+        var items = await query
+            .OrderBy(payment => payment.DueDate)
+            .ThenBy(payment => payment.InstallmentId)
+            .ThenBy(payment => payment.Period)
+            .Select(payment => new UnpaidPaymentItem(
+                payment.Id,
+                payment.InstallmentId,
+                payment.Period,
+                payment.Installment.Periods,
+                payment.Amount,
+                payment.DueDate,
+                payment.Installment.Description,
+                payment.Installment.PurchaseDate,
+                payment.Installment.TransactionId,
+                payment.Installment.CardId))
+            .ToListAsync(cancellationToken);
+
+        return new UnpaidPaymentItemsResponse(cardId, dueMonth, items, items.Count, items.Sum(item => item.Amount));
+    }
 }
 
 public sealed record InstallmentListResponse(

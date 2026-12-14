@@ -1,6 +1,6 @@
 import type {
-  Category, Transaction, TransactionDefaults, Installment, CreditCard, CreditCardBill,
-  BankAccount, BankAccountListResponse, Stock, StockListResponse, Withdrawal, WithdrawalListResponse, PaymentMethod, PaginatedResponse,
+  Category, Transaction, TransactionDefaults, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
+  BankAccount, BankAccountListResponse, Stock, StockListResponse, Withdrawal, WithdrawalKind, WithdrawalListResponse, CreateWithdrawalRequest, UpdateWithdrawalRequest, PaymentMethod, PaginatedResponse,
   StockInstrumentType, StockMarket,
   StockMetadataUpdateRequest,
   TransactionListResponse, InstallmentListResponse,
@@ -87,6 +87,22 @@ function parseProblemDetails(body: unknown): {
   const rawDetails = record.details && typeof record.details === 'object' && !Array.isArray(record.details)
     ? record.details as Record<string, unknown>
     : null
+  // 提款與匯款的確認資訊放在 ProblemDetails 頂層 extensions，僅擷取已知的數值與布林欄位。
+  const numberField = (key: string) =>
+    typeof record[key] === 'number' && Number.isFinite(record[key]) ? { [key]: record[key] as number } : {}
+  const booleanField = (key: string) =>
+    typeof record[key] === 'boolean' ? { [key]: record[key] as boolean } : {}
+  const confirmationDetails: ApiTypedErrorDetails = {
+    ...numberField('currentBalance'),
+    ...numberField('deduction'),
+    ...numberField('resultingBalance'),
+    ...numberField('selectedTotal'),
+    ...numberField('difference'),
+    ...numberField('withdrawalId'),
+    ...booleanField('requiresBalanceConfirmation'),
+    ...booleanField('requiresDifferenceConfirmation'),
+    ...(typeof record.currencyCode === 'string' ? { currencyCode: record.currencyCode } : {}),
+  }
   const typedDetails: ApiTypedErrorDetails | null = rawDetails
     ? {
         ...(typeof rawDetails.reason === 'string' ? { reason: rawDetails.reason } : {}),
@@ -107,7 +123,9 @@ function parseProblemDetails(body: unknown): {
       : typeof record.message === 'string' ? record.message : null,
     fieldErrors,
     traceId: typeof record.traceId === 'string' ? record.traceId : null,
-    details: typedDetails && Object.keys(typedDetails).length > 0 ? typedDetails : null,
+    details: typedDetails && Object.keys(typedDetails).length > 0
+      ? { ...confirmationDetails, ...typedDetails }
+      : Object.keys(confirmationDetails).length > 0 ? confirmationDetails : null,
   }
 }
 
@@ -315,6 +333,21 @@ export const api = {
       request<InstallmentCommandResponse>(`/installments/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/installments/${id}`, withRequestContext({ method: 'DELETE' }, context)),
+    // 讀取由付款時程按卡片與截止年月彙總的完整未繳群組，不受列表分頁影響。
+    unpaidGroups: (params?: { cardId?: number }, context?: ApiRequestContext) => {
+      const q = new URLSearchParams()
+      if (params?.cardId) q.set('cardId', String(params.cardId))
+      const qs = q.toString()
+      return request<UnpaidPaymentGroupsResponse>(`/installments/unpaid-groups${qs ? `?${qs}` : ''}`, withRequestContext({}, context))
+    },
+    // 讀取單一卡片與截止月份的全部未繳期款；dueMonth 為 null 表示未定期限組。
+    unpaidItems: (params: { cardId: number | null; dueMonth: string | null }, context?: ApiRequestContext) => {
+      const q = new URLSearchParams()
+      if (params.cardId !== null) q.set('cardId', String(params.cardId))
+      if (params.dueMonth) q.set('dueMonth', params.dueMonth)
+      const qs = q.toString()
+      return request<UnpaidPaymentItemsResponse>(`/installments/unpaid-items${qs ? `?${qs}` : ''}`, withRequestContext({}, context))
+    },
     // Sends an explicit payment target state instead of a toggle request.
     markPayment: (id: number, paymentId: number, data: { isPaid: boolean; paidDate?: string }, context?: ApiRequestContext) =>
       request<InstallmentCommandResponse>(`/installments/${id}/payments/${paymentId}`, withRequestContext({
@@ -350,19 +383,6 @@ export const api = {
       request<CreditCard>(`/credit-cards/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/credit-cards/${id}`, withRequestContext({ method: 'DELETE' }, context)),
-  },
-
-  creditCardBills: {
-    list: (params?: { cardId?: number; isPaid?: boolean; dateStart?: string; dateEnd?: string }, context?: ApiRequestContext) => {
-      const q = new URLSearchParams()
-      if (params?.cardId) q.set('cardId', String(params.cardId))
-      if (params?.isPaid !== undefined) q.set('isPaid', String(params.isPaid))
-      if (params?.dateStart) q.set('dateStart', params.dateStart)
-      if (params?.dateEnd) q.set('dateEnd', params.dateEnd)
-      const qs = q.toString()
-      return request<CreditCardBill[]>(`/credit-card-bills${qs ? `?${qs}` : ''}`, withRequestContext({}, context))
-    },
-    get: (id: number, context?: ApiRequestContext) => request<CreditCardBill>(`/credit-card-bills/${id}`, withRequestContext({}, context)),
   },
 
   bankAccounts: {
@@ -444,18 +464,35 @@ export const api = {
   },
 
   withdrawals: {
-    list: (params?: { page?: number; pageSize?: number; startDate?: string; endDate?: string }, context?: ApiRequestContext) => {
+    // 日期、類型、帳戶與信用卡可組合篩選；摘要由後端以完整篩選結果計算。
+    list: (params?: {
+      page?: number
+      pageSize?: number
+      startDate?: string
+      endDate?: string
+      kind?: WithdrawalKind
+      bankAccountId?: number
+      cardId?: number
+    }, context?: ApiRequestContext) => {
       const q = new URLSearchParams()
       if (params?.page) q.set('page', String(params.page))
       if (params?.pageSize) q.set('pageSize', String(params.pageSize))
       if (params?.startDate) q.set('startDate', params.startDate)
       if (params?.endDate) q.set('endDate', params.endDate)
+      if (params?.kind) q.set('kind', params.kind)
+      if (params?.bankAccountId) q.set('bankAccountId', String(params.bankAccountId))
+      if (params?.cardId) q.set('cardId', String(params.cardId))
       return request<WithdrawalListResponse>(`/withdrawals?${q}`, withRequestContext({}, context))
     },
     get: (id: number, context?: ApiRequestContext) => request<Withdrawal>(`/withdrawals/${id}`, withRequestContext({}, context)),
-    create: (data: Omit<Withdrawal, 'id' | 'bankAccount'>, context?: ApiRequestContext) =>
-      request<Withdrawal>('/withdrawals', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
-    update: (id: number, data: Partial<Withdrawal>, context?: ApiRequestContext) =>
+    // 建立命令必須帶呼叫端凍結的冪等鍵；結果不明時以同鍵同內容重試。
+    create: (data: CreateWithdrawalRequest, idempotencyKey: string, context?: ApiRequestContext) =>
+      request<Withdrawal>('/withdrawals', withRequestContext({
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(data),
+      }, context)),
+    update: (id: number, data: UpdateWithdrawalRequest, context?: ApiRequestContext) =>
       request<Withdrawal>(`/withdrawals/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/withdrawals/${id}`, withRequestContext({ method: 'DELETE' }, context)),

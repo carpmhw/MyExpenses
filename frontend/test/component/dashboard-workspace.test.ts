@@ -5,19 +5,33 @@ import Dashboard from '../../src/pages/dashboard/index.vue'
 import { api } from '../../src/api'
 import { useWorkspacePreferences } from '../../src/composables/useWorkspacePreferences'
 import { createTestRouter } from '../support/render'
-import type { CreditCardBill } from '../../src/types'
+import type { UnpaidPaymentGroup, UnpaidPaymentGroupsResponse } from '../../src/types'
+import { configureAmountMask } from '../../src/utils/format'
 
 const summary = {
   totalWithdrawals: 0, withdrawalCount: 0, totalExpenses: 0, expenseCount: 0, disposableBalance: 0,
   installmentDueAmount: 1855, installmentDuePaymentCount: 2, activeInstallmentCount: 0, previousDisposableBalance: 0,
   baseCurrency: 'TWD' as const, exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true,
 }
-const card = { id: 5, bankName: '測試銀行', lastFourDigits: '5555', cardNetwork: 'Visa', statementDay: 1, dueDay: 15, creditLimit: 1000, notes: null, createdAt: '', updatedAt: '' }
-
-/** 建立指定截止日與金額的未繳帳單。 */
-function bill(id: number, dueDate: string, totalAmount: number): CreditCardBill {
-  return { id, cardId: 5, period: dueDate.slice(0, 7), totalAmount, paidAmount: 0, dueDate, isPaid: false, card }
+/** 建立指定卡片、截止日與金額的未繳群組；截止日為 null 表示未定期限。 */
+function group(cardId: number, earliestDueDate: string | null, amount: number): UnpaidPaymentGroup {
+  return {
+    cardId,
+    cardBankName: `銀行${cardId}`,
+    cardLastFourDigits: String(cardId).padStart(4, '0'),
+    dueMonth: earliestDueDate?.slice(0, 7) ?? null,
+    earliestDueDate,
+    count: 1,
+    amount,
+  }
 }
+
+/** 包成後端已依最早截止日排序、未定期限排最後的完整彙總回應。 */
+function groups(...items: UnpaidPaymentGroup[]): UnpaidPaymentGroupsResponse {
+  return { items, groupCount: items.length, paymentCount: items.length, totalAmount: items.reduce((sum, item) => sum + item.amount, 0) }
+}
+
+const noGroups = groups()
 
 /** 讓查詢與畫面更新完成後再斷言。 */
 async function flush(): Promise<void> {
@@ -69,7 +83,7 @@ describe('dashboard single entries, upcoming bills and empty states', () => {
 
   it('shows one month selector and one report entry', async () => {
     mockEmptyActivity()
-    vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(noGroups)
     const { wrapper } = await mountDashboard()
     expect(wrapper.findAll('button').filter(button => button.text().includes('查看報表'))).toHaveLength(1)
     expect(wrapper.findAll('button[aria-label="回到當月"]')).toHaveLength(1)
@@ -77,50 +91,101 @@ describe('dashboard single entries, upcoming bills and empty states', () => {
     wrapper.unmount()
   })
 
-  it('lists the three nearest unpaid bills including overdue ones without changing the period total', async () => {
+  it('lists the first three dated card-month groups across months including overdue ones without changing the period total', async () => {
     mockEmptyActivity()
-    vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([
-      bill(1, '2026-03-10', 400),
-      bill(2, '2026-02-26', 100),
-      bill(3, '2026-03-02', 300),
-      bill(4, '2026-02-27', 200),
-    ])
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(groups(
+      group(2, '2026-02-26', 100),
+      group(5, '2026-02-27', 200),
+      group(5, '2026-03-02', 300),
+      group(7, '2026-04-10', 400),
+      group(9, null, 50),
+    ))
     const { wrapper } = await mountDashboard()
 
     const rows = wrapper.findAll('[data-testid="dashboard-upcoming-bill"]').map(row => row.text())
     expect(rows).toHaveLength(3)
     expect(rows[0]).toContain('已逾期 1 天')
     expect(rows[0]).toContain('NT$ 100')
+    expect(rows[0]).toContain('2026-02')
     expect(rows[1]).toContain('今日到期')
     expect(rows[2]).toContain('即將到期（剩餘 3 天）')
-    expect(wrapper.get('[data-testid="dashboard-block-upcomingBills"]').text()).toContain('未計入本期信用卡應繳')
-    expect(wrapper.get('[data-testid="dashboard-block-upcomingBills"] a').attributes('href')).toBe('/installments')
+    expect(rows[2]).toContain('2026-03')
+    expect(rows.join()).not.toContain('NT$ 50')
+    const block = wrapper.get('[data-testid="dashboard-block-upcomingBills"]')
+    expect(block.text()).toContain('未計入本期信用卡應繳')
+    expect(block.get('a').attributes('href')).toBe('/installments')
+    expect(block.findAll('a').some(link => link.attributes('href') === '/installments?cardId=5')).toBe(true)
     expect(wrapper.findAll('[data-testid="dashboard-header-amount"]')[2].text()).toBe('NT$ 1,855')
     wrapper.unmount()
   })
 
+  it('points to details when only undated unpaid payments remain', async () => {
+    mockEmptyActivity()
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(groups(group(9, null, 50)))
+    const { wrapper } = await mountDashboard()
+
+    const block = wrapper.get('[data-testid="dashboard-block-upcomingBills"]')
+    expect(block.text()).toContain('只有未定期限')
+    expect(block.text()).not.toContain('目前沒有未繳應付款')
+    expect(wrapper.findAll('[data-testid="dashboard-upcoming-bill"]')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('shows the empty state only when the complete query succeeds with nothing unpaid', async () => {
+    mockEmptyActivity()
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(noGroups)
+    const { wrapper } = await mountDashboard()
+
+    expect(wrapper.get('[data-testid="dashboard-block-upcomingBills"]').text()).toContain('目前沒有未繳應付款')
+    wrapper.unmount()
+  })
+
+  it('masks upcoming amounts in privacy mode', async () => {
+    mockEmptyActivity()
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(groups(group(5, '2026-03-02', 300)))
+    configureAmountMask(() => true)
+    try {
+      const { wrapper } = await mountDashboard()
+      const row = wrapper.get('[data-testid="dashboard-upcoming-bill"]').text()
+      expect(row).toContain('••••••')
+      expect(row).not.toContain('300')
+      wrapper.unmount()
+    } finally {
+      configureAmountMask(() => false)
+    }
+  })
+
   it('shows an error with retry for upcoming bills instead of claiming nothing is due', async () => {
     mockEmptyActivity()
-    const bills = vi.spyOn(api.creditCardBills, 'list')
-      .mockRejectedValueOnce(new Error('bills unavailable'))
-      .mockResolvedValueOnce([bill(1, '2026-03-10', 400)])
+    const unpaid = vi.spyOn(api.installments, 'unpaidGroups')
+      .mockRejectedValueOnce(new Error('unpaid unavailable'))
+      .mockResolvedValueOnce(groups(group(5, '2026-03-10', 400)))
     const { wrapper } = await mountDashboard()
 
     const block = wrapper.get('[data-testid="dashboard-block-upcomingBills"]')
     expect(block.get('[role="alert"]').text()).toContain('載入失敗')
-    expect(block.text()).not.toContain('目前沒有未繳帳單')
+    expect(block.text()).not.toContain('目前沒有未繳應付款')
     expect(wrapper.get('[data-testid="dashboard-block-activity"]').text()).toContain('本期提款合計')
 
     await block.findAll('button').find(button => button.text() === '重試')!.trigger('click')
     await flush()
-    expect(bills).toHaveBeenCalledTimes(2)
+    expect(unpaid).toHaveBeenCalledTimes(2)
     expect(wrapper.findAll('[data-testid="dashboard-upcoming-bill"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('requests only the latest five ATM withdrawals for recent activity', async () => {
+    mockEmptyActivity()
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(noGroups)
+    const { wrapper } = await mountDashboard()
+
+    expect(api.withdrawals.list).toHaveBeenCalledWith(expect.objectContaining({ kind: 'Atm', pageSize: 5, page: 1 }), expect.anything())
     wrapper.unmount()
   })
 
   it('keeps activity titles on empty months and offers the matching add entry', async () => {
     mockEmptyActivity()
-    vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(noGroups)
     const { wrapper, router } = await mountDashboard()
 
     const cards = wrapper.findAll('[data-testid="dashboard-activity-card"]')
@@ -149,7 +214,7 @@ describe('dashboard configurable blocks', () => {
       unreadCount: 1,
       latest: { id: 9, periodType: 'Monthly', year: 2026, month: 1, isBackfilled: false, income: 1000, expense: 400, netWorthDifference: null, netWorthDifferenceUnavailableReason: null, topExpenseCategory: null },
     } as never)
-    vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue(noGroups)
     const first = await mountDashboard()
     expect(blockOrder(first.wrapper)).toEqual(['upcomingBills', 'activity', 'summary'])
 

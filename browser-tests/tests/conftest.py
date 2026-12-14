@@ -62,8 +62,11 @@ def _default_api_response(route: Route) -> None:
     if path.endswith("/credit-cards"):
         route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 999})
         return
-    if path.endswith("/credit-card-bills"):
-        route_json(route, [])
+    if path.endswith("/installments/unpaid-groups"):
+        route_json(route, {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0})
+        return
+    if path.endswith("/installments/unpaid-items"):
+        route_json(route, {"cardId": None, "dueMonth": None, "items": [], "count": 0, "totalAmount": 0})
         return
     if path.endswith("/bank-accounts"):
         route_json(route, {
@@ -94,6 +97,10 @@ def _default_api_response(route: Route) -> None:
                 "exchangeRateIsStale": False,
                 "conversionAvailable": True,
                 "totalAmountInBaseCurrency": 0,
+                "atmAmount": 0,
+                "atmCount": 0,
+                "cardTransferAmount": 0,
+                "cardTransferCount": 0,
             },
         })
         return
@@ -150,6 +157,14 @@ def _default_api_response(route: Route) -> None:
         route_json(route, {})
         return
     route_json(route, {})
+
+
+EMPTY_UNPAID_GROUPS = {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0}
+
+
+# 讓攔截整個 /api/installments** 的案例仍以空的未繳群組回應彙總查詢；需在該案例的 route 之後註冊才會優先。
+def route_empty_unpaid_groups(page: Page) -> None:
+    page.route("**/api/installments/unpaid-groups**", lambda route: route_json(route, EMPTY_UNPAID_GROUPS))
 
 
 # 安裝共用 API mock；個別測試之後註冊的 route 會覆寫這些預設回應。

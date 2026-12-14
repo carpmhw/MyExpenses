@@ -33,7 +33,7 @@ function mockApis() {
   vi.spyOn(api.withdrawals, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 15, summary: { count: 0, totalAmount: 0, averageAmount: 0, maxAmount: 0, baseCurrency: 'TWD', exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true, totalAmountInBaseCurrency: 0 } })
   vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100 })
   vi.spyOn(api.installments, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 15, summary: { totalCount: 0, activeCount: 0, dueAmount: 0, duePaymentCount: 0 } })
-  vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
   return { list, create: vi.spyOn(api.transactions, 'create') }
 }
 
@@ -177,7 +177,7 @@ describe('one-shot quick entry intent', () => {
   })
 
   it.each([
-    ['withdrawal', '/withdrawals', '新增提款'],
+    ['withdrawal', '/withdrawals', '新增提款與轉帳'],
     ['creditCard', '/installments', '新增信用卡交易'],
   ] as const)('opens the existing %s create flow on its own page', async (kind, path, title) => {
     mockApis()
@@ -188,6 +188,8 @@ describe('one-shot quick entry intent', () => {
     expect(router.currentRoute.value.path).toBe(path)
     expect(dialogs()).toHaveLength(1)
     expect(dialogs()[0].querySelector('h2')?.textContent).toBe(title)
+    // 快速入口預設 ATM 提款，網路匯款需使用者明確切換。
+    if (kind === 'withdrawal') expect(dialogs()[0].querySelector<HTMLInputElement>('input[type="radio"][value="Atm"]')?.checked).toBe(true)
     wrapper.unmount()
   })
 })

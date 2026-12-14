@@ -90,13 +90,13 @@ public class AppDbContext : DbContext
     public DbSet<Installment> Installments => Set<Installment>();
     public DbSet<InstallmentPayment> InstallmentPayments => Set<InstallmentPayment>();
     public DbSet<CreditCard> CreditCards => Set<CreditCard>();
-    public DbSet<CreditCardBill> CreditCardBills => Set<CreditCardBill>();
     public DbSet<BankAccount> BankAccounts => Set<BankAccount>();
     public DbSet<Stock> Stocks => Set<Stock>();
     public DbSet<StockTransaction> StockTransactions => Set<StockTransaction>();
     public DbSet<HistoricalAdjustedPrice> HistoricalAdjustedPrices => Set<HistoricalAdjustedPrice>();
     public DbSet<HistoricalPriceSyncState> HistoricalPriceSyncStates => Set<HistoricalPriceSyncState>();
     public DbSet<Withdrawal> Withdrawals => Set<Withdrawal>();
+    public DbSet<WithdrawalPayment> WithdrawalPayments => Set<WithdrawalPayment>();
     public DbSet<PaymentMethod> PaymentMethods => Set<PaymentMethod>();
     public DbSet<SnapshotBatch> SnapshotBatches => Set<SnapshotBatch>();
     public DbSet<User> Users => Set<User>();
@@ -195,18 +195,6 @@ public class AppDbContext : DbContext
             e.Property(c => c.CardNetwork).HasMaxLength(50);
             e.Property(c => c.CreditLimit).HasColumnType("decimal(18,2)");
             e.Property(c => c.Notes).HasMaxLength(200);
-        });
-
-        modelBuilder.Entity<CreditCardBill>(e =>
-        {
-            e.ToTable("CreditCardBills");
-            e.Property(b => b.Period).HasMaxLength(20).IsRequired();
-            e.Property(b => b.TotalAmount).HasColumnType("decimal(18,2)").IsRequired();
-            e.Property(b => b.PaidAmount).HasColumnType("decimal(18,2)");
-            e.HasOne(b => b.Card)
-                .WithMany(c => c.Bills)
-                .HasForeignKey(b => b.CardId)
-                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<BankAccount>(e =>
@@ -314,11 +302,44 @@ public class AppDbContext : DbContext
             e.ToTable("Withdrawals");
             e.Property(w => w.Amount).HasColumnType("decimal(18,2)").IsRequired();
             e.Property(w => w.Description).HasMaxLength(500);
+            // 既有列升級後一律為未同步 ATM；新紀錄由命令服務明確設定類型與同步狀態。
+            e.Property(w => w.Kind)
+                .HasConversion<string>()
+                .HasMaxLength(20)
+                .HasDefaultValue(WithdrawalKind.Atm)
+                .IsRequired();
+            e.Property(w => w.BalanceApplied).HasDefaultValue(false).IsRequired();
+            e.Property(w => w.AppliedCurrencyCode).HasMaxLength(3);
+            e.Property(w => w.DueMonth).HasMaxLength(7);
+            e.Property(w => w.SelectedTotal).HasColumnType("decimal(18,2)");
+            e.Property(w => w.Difference).HasColumnType("decimal(18,2)");
+            e.HasOne(w => w.Card)
+                .WithMany()
+                .HasForeignKey(w => w.CardId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(w => w.CardId);
             e.HasOne(w => w.BankAccount)
                 .WithMany()
                 .HasForeignKey(w => w.BankAccountId)
                 .OnDelete(DeleteBehavior.Restrict);
             e.HasIndex(w => w.Date);
+            e.HasIndex(w => new { w.Kind, w.Date });
+        });
+
+        // 關聯兩端都限制刪除：撤銷匯款須在同一交易內先釋放關聯並還原期款，避免級聯破壞帳務。
+        modelBuilder.Entity<WithdrawalPayment>(e =>
+        {
+            e.ToTable("WithdrawalPayments");
+            e.Property(p => p.Amount).HasColumnType("decimal(18,2)").IsRequired();
+            e.HasOne(p => p.Withdrawal)
+                .WithMany(w => w.Payments)
+                .HasForeignKey(p => p.WithdrawalId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(p => p.InstallmentPayment)
+                .WithOne(payment => payment.WithdrawalLink)
+                .HasForeignKey<WithdrawalPayment>(p => p.InstallmentPaymentId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasIndex(p => p.InstallmentPaymentId).IsUnique();
         });
 
         modelBuilder.Entity<PaymentMethod>(e =>

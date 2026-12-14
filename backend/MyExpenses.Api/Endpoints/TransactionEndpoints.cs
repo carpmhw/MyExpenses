@@ -138,6 +138,16 @@ public static class TransactionEndpoints
         {
             var transaction = await db.Transactions.FindAsync(id);
             if (transaction is null) return Results.NotFound();
+            var linkedWithdrawalId = await db.WithdrawalPayments
+                .Where(link => link.InstallmentPayment.Installment.TransactionId == id)
+                .Select(link => (int?)link.WithdrawalId)
+                .FirstOrDefaultAsync();
+            if (linkedWithdrawalId.HasValue)
+            {
+                return InstallmentCommandService.TransferLinkedError(
+                    "此交易的期款由網路匯款結清，請先刪除對應匯款",
+                    linkedWithdrawalId).ToProblem();
+            }
 
             transaction.DeletedAt = DateTime.UtcNow;
             await db.SaveChangesAsync();

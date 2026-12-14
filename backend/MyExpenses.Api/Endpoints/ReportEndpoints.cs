@@ -272,10 +272,12 @@ public static class ReportEndpoints
         var selectedEnd = selectedStart.AddMonths(1).AddDays(-1);
         var previousStart = selectedStart.AddMonths(-1);
         var previousEnd = selectedStart.AddDays(-1);
+        // 「提款」只指 ATM（含未同步歷史紀錄）；網路匯款是繳卡費，不產生可支配現金，須在換算與比較前排除。
         var withdrawals = await db.Withdrawals
             .Include(withdrawal => withdrawal.BankAccount)
             .Where(withdrawal =>
-                withdrawal.Date >= previousStart
+                withdrawal.Kind == WithdrawalKind.Atm
+                && withdrawal.Date >= previousStart
                 && withdrawal.Date <= selectedEnd)
             .ToListAsync();
         var exchangeRateSnapshot = await ExchangeRateSnapshotResolver.ResolveForAccountsAsync(

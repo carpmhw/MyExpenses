@@ -69,7 +69,7 @@ describe('financial page query identities', () => {
   it('loads installment schedule by selected resource identity', async () => {
     vi.spyOn(api.installments, 'list').mockResolvedValue({ items: [installment], total: 1, page: 1, pageSize: 15, summary: { totalCount: 1, activeCount: 1, dueAmount: 100, duePaymentCount: 1 } })
     const get = vi.spyOn(api.installments, 'get').mockResolvedValue(installment)
-    vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+    vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
     vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: [installment.card], total: 1, page: 1, pageSize: 999 })
     const wrapper = mount(InstallmentsPage, { global: { plugins: [createTestRouter()], provide: { toast: { success: vi.fn(), error: vi.fn() } } } })
     await flushPromises()

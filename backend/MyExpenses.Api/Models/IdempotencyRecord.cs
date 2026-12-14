@@ -9,5 +9,7 @@ public sealed class IdempotencyRecord
     public string RequestHash { get; set; } = string.Empty;
     public int? TransactionId { get; set; }
     public int? InstallmentId { get; set; }
+    /// <summary>提款與轉帳建立結果；不設外鍵，紀錄刪除後仍保留已提交識別以回報 result_unavailable。</summary>
+    public int? WithdrawalId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

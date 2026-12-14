@@ -13,7 +13,7 @@ export const startPageOptions = [
   { value: '/dashboard', label: '財務總覽' },
   { value: '/transactions', label: '交易明細' },
   { value: '/installments', label: '信用卡交易' },
-  { value: '/withdrawals', label: '提款紀錄' },
+  { value: '/withdrawals', label: '提款與轉帳' },
   { value: '/reports', label: '報表分析' },
   { value: '/bank-accounts', label: '銀行帳戶' },
   { value: '/stocks', label: '股票' },

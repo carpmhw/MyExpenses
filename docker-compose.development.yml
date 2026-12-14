@@ -25,6 +25,7 @@ services:
       Bootstrap__Secret: "${MYEXPENSES_BOOTSTRAP_SECRET:?MYEXPENSES_BOOTSTRAP_SECRET must be provided}"
       Auth__CookieSecure: "false"
       TZ: "${TZ:-Asia/Taipei}"
+      LegacyCreditCardBills__ConfirmedExportSha256: "${MYEXPENSES_LEGACY_BILLS_EXPORT_SHA256:-}"
     healthcheck:
       test: ["CMD-SHELL", "test \"$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/health/ready)\" = \"200\""]
       interval: 10s

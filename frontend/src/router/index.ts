@@ -34,7 +34,7 @@ const router = createRouter({
       path: '/withdrawals',
       name: 'withdrawals',
       component: () => import('../pages/withdrawals/index.vue'),
-      meta: { title: '提款紀錄' },
+      meta: { title: '提款與轉帳' },
     },
     {
       path: '/installments',

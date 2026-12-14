@@ -294,6 +294,12 @@ main() {
     assert_not_contains docker-compose.single.yml '5000:5000'
     assert_contains docker-compose.single.yml 'X-Forwarded-Proto: https'
 
+    # 舊帳單退役確認只能由 operator 明確提供，compose 不得內建任何預設雜湊而繞過非空資料保存檢查。
+    for file in docker-compose.yml docker-compose.single.yml docker-compose.development.yml; do
+        assert_contains "$file" 'LegacyCreditCardBills__ConfirmedExportSha256'
+        assert_contains "$file" '${MYEXPENSES_LEGACY_BILLS_EXPORT_SHA256:-}'
+    done
+
     assert_contains docker-compose.development.yml 'ASPNETCORE_ENVIRONMENT: Development'
     assert_contains docker-compose.development.yml 'VCS_REF: "${VCS_REF:-unknown}"'
     assert_contains docker-compose.development.yml 'myexpenses-development-data:/app/data'
