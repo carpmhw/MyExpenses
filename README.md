@@ -19,8 +19,9 @@ MyExpenses 集中管理日常收支、信用卡交易、多幣別帳戶、股票
 
 ## 核心功能
 
-- **收支與帳戶**：管理收入、支出、分類、付款方式、提款，以及 TWD、USD、JPY、CNY、HKD 帳戶與 TWD 換算。
-- **信用卡交易**：建立一次付清或分期消費，追蹤每期應繳與付款狀態。
+- **收支與帳戶**：管理收入、支出、分類、付款方式，以及 TWD、USD、JPY、CNY、HKD 帳戶與 TWD 換算。
+- **提款與轉帳**：ATM 提款與網路匯款繳卡費會依帳戶原幣同步扣款；匯款依實付扣款、按勾選期款全額結清並保存正負差額，刪除時一併還原。升級前既有提款標為未同步歷史紀錄，不追溯扣款。
+- **信用卡交易**：建立一次付清或分期消費，追蹤每期應繳與付款狀態；未繳應付款由付款時程按卡片與截止月份彙總（系統估算，非銀行正式帳單）。
 - **財務快照**：保存資產負債、換算匯率與歷史明細，並比較不同時間點的淨資產。
 - **股票投資台帳**：記錄期初部位、買賣、費稅、現金股利與股票股利，支援台灣上市／上櫃行情。
 - **分析報表**：檢視收支、分類、淨資產、信用卡應繳預測、持股結構、市場風險、TWR 與 XIRR。
@@ -192,6 +193,17 @@ Restore script 會驗證 metadata 與 integrity、建立 rollback copy，再 ato
 
 > [!IMPORTANT]
 > SQLite database、verified backups 與 Data Protection keys 都是敏感資料；off-host 保存前應加密並限制存取權限。
+
+### 舊信用卡帳單退役（`RetireCreditCardBills`）
+
+未繳應付款改由付款時程（`/api/installments/unpaid-groups`、`unpaid-items`）產生，`/api/credit-card-bills` 全部端點已移除，最後一個 migration 會刪除 `CreditCardBills` 表。舊帳單與期款沒有可靠對應，系統不會由舊帳單推造付款，也不會改寫既有財務快照或定格報告。
+
+1. **停寫**：升級前停止 application 與任何會寫入的外部呼叫端，確認沒有 client、腳本或 MCP 設定仍呼叫 `/api/credit-card-bills`；此 API 只開放 browser owner，API token 原本即無權呼叫。
+2. **空表**：啟動時照常先建立 pre-migration verified backup，再自動套用 migration，不需額外確認。
+3. **非空表**：啟動 preflight 會把全部欄位逐列匯出至 backup 目錄（預設 `/app/data/backups/credit-card-bills-<雜湊前 16 碼>.json`，位於版本庫外），讀回逐欄核對後**中止啟動且不套用任何 migration**，錯誤訊息列出筆數、匯出路徑與 SHA-256。匯出核對失敗或未設定匯出目錄時同樣中止。
+4. **核對**：另用上方 `scripts/backup-sqlite.sh` 建立 verified backup，在隔離環境以 `scripts/restore-sqlite.sh` 還原副本，逐欄比對副本中的 `CreditCardBills` 與匯出檔的筆數、金額、日期、付款狀態及 `CardId` 對應的卡片；不要只比對筆數，也不要以空白測試庫推斷正式資料。無法完成核對就停止升級。
+5. **確認**：核對無誤後設定 `MYEXPENSES_LEGACY_BILLS_EXPORT_SHA256=<錯誤訊息中的 SHA-256>`（對應 `LegacyCreditCardBills__ConfirmedExportSha256`）並重新啟動。若匯出後資料又有變動，雜湊不符，preflight 會重新匯出並再次阻擋。
+6. **驗收與回復**：驗收完成前保持停寫。失敗時以升級前 verified backup 搭配對應的舊版 image 還原；`Down` 只會重建空表，不能用來找回資料。若已恢復寫入，先保存並核對新增異動再還原，避免覆蓋正式資料。
 
 ## 開發與驗證
 

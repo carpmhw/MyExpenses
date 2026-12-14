@@ -28,12 +28,12 @@ def privacy_api(route: Route) -> None:
     page = {"total": 1, "page": 1, "pageSize": 15}
     if path.endswith("/reports/dashboard-summary"):
         route_json(route, {"totalWithdrawals": UNIQUE, "withdrawalCount": 1, "totalExpenses": UNIQUE, "expenseCount": 1, "disposableBalance": UNIQUE, "installmentDueAmount": UNIQUE, "installmentDuePaymentCount": 1, "activeInstallmentCount": 1, "previousDisposableBalance": 1, "baseCurrency": "TWD", "exchangeRateUpdatedAt": None, "exchangeRateIsStale": False, "conversionAvailable": True})
-    elif path.endswith("/credit-card-bills"):
-        route_json(route, [{"id": 1, "cardId": 5, "period": "2026-12", "totalAmount": UNIQUE, "paidAmount": 0, "dueDate": "2026-12-20", "isPaid": False, "card": CARD}])
+    elif path.endswith("/installments/unpaid-groups"):
+        route_json(route, {"items": [{"cardId": 5, "cardBankName": "隱私銀行", "cardLastFourDigits": "5555", "dueMonth": "2026-12", "earliestDueDate": "2026-12-20", "count": 1, "amount": UNIQUE}], "groupCount": 1, "paymentCount": 1, "totalAmount": UNIQUE})
     elif path.endswith("/transactions"):
         route_json(route, {**page, "items": [{"id": 1, "type": "Expense", "amount": UNIQUE, "date": "2026-12-01", "description": "隱私測試", "notes": None, "categoryId": 1, "paymentMethodId": None, "createdAt": "2026-12-01T00:00:00Z", "category": CATEGORY, "paymentMethod": None}], "summary": {"totalAmount": UNIQUE, "totalIncome": 0, "totalExpense": UNIQUE, "count": 1, "dailyAverage": UNIQUE, "maxAmount": UNIQUE}})
     elif path.endswith("/withdrawals"):
-        route_json(route, {**page, "items": [{"id": 1, "bankAccountId": 3, "bankAccount": ACCOUNT, "amount": UNIQUE, "date": "2026-12-01", "description": "隱私提款"}], "summary": {"totalAmount": UNIQUE, "count": 1, "averageAmount": UNIQUE, "maxAmount": UNIQUE, "baseCurrency": "TWD", "exchangeRateUpdatedAt": None, "exchangeRateIsStale": False, "conversionAvailable": True, "totalAmountInBaseCurrency": UNIQUE}})
+        route_json(route, {**page, "items": [{"id": 1, "kind": "Atm", "bankAccountId": 3, "bankAccount": ACCOUNT, "amount": UNIQUE, "date": "2026-12-01", "description": "隱私提款", "balanceApplied": True, "appliedCurrencyCode": "TWD", "cardId": None, "card": None, "dueMonth": None, "selectedTotal": None, "difference": None, "payments": []}], "summary": {"totalAmount": UNIQUE, "count": 1, "averageAmount": UNIQUE, "maxAmount": UNIQUE, "baseCurrency": "TWD", "exchangeRateUpdatedAt": None, "exchangeRateIsStale": False, "conversionAvailable": True, "totalAmountInBaseCurrency": UNIQUE, "atmAmount": UNIQUE, "atmCount": 1, "cardTransferAmount": 0, "cardTransferCount": 0}})
     elif path.endswith("/installments"):
         route_json(route, {**page, "items": [{"id": 7, "transactionId": None, "cardId": 5, "card": CARD, "totalAmount": UNIQUE, "periods": 1, "perPeriod": UNIQUE, "remainingPeriods": 1, "status": "Active", "purchaseDate": "2026-12-01", "createdAt": "2026-12-01T00:00:00Z", "description": "隱私消費", "transaction": None, "payments": []}], "summary": {"totalCount": 1, "activeCount": 1, "dueAmount": UNIQUE, "duePaymentCount": 1}})
     elif path.endswith("/credit-cards"):
@@ -98,11 +98,11 @@ def test_masking_persists_across_pages_and_blocks_amount_forms(mocked_page: Page
     mocked_page.set_viewport_size({"width": 1280, "height": 900})
     mocked_page.goto("/transactions")
     mocked_page.get_by_role("button", name="隱藏金額").click()
-    mocked_page.get_by_role("link", name="提款紀錄").click()
+    mocked_page.get_by_role("link", name="提款與轉帳").click()
     mocked_page.wait_for_load_state("networkidle")
     assert_no_amount(mocked_page)
 
-    mocked_page.get_by_role("button", name="+ 新增提款").click()
+    mocked_page.get_by_role("button", name="+ 新增提款與轉帳").click()
     expect(mocked_page.get_by_role("dialog")).to_have_count(0)
     expect(mocked_page.get_by_role("region", name="通知")).to_contain_text("請先解除遮蔽")
 
@@ -115,14 +115,14 @@ def test_open_amount_draft_blocks_switching_and_keeps_input(mocked_page: Page) -
     mocked_page.route("**/api/**", privacy_api)
     mocked_page.set_viewport_size({"width": 1280, "height": 900})
     mocked_page.goto("/withdrawals")
-    mocked_page.get_by_role("button", name="+ 新增提款").click()
-    dialog = mocked_page.get_by_role("dialog", name="新增提款")
+    mocked_page.get_by_role("button", name="+ 新增提款與轉帳").click()
+    dialog = mocked_page.get_by_role("dialog", name="新增提款與轉帳")
     amount = dialog.locator('input[type="number"]').first
     amount.fill("4321")
     mocked_page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
 
-    mocked_page.get_by_role("button", name="+ 新增提款").click()
+    mocked_page.get_by_role("button", name="+ 新增提款與轉帳").click()
     dialog.locator('input[type="number"]').first.fill("4321")
     mocked_page.evaluate("() => document.querySelector('aside button[aria-pressed]').click()")
     # 對話框開啟時 radix 會把背景（含通知區）自可存取樹隱藏，因此以文字確認提示出現。

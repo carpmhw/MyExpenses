@@ -63,4 +63,43 @@ public sealed record InstallmentPaymentCommandResponse(
     decimal Amount,
     DateOnly? PaidDate,
     bool IsPaid,
-    DateOnly? DueDate);
+    DateOnly? DueDate,
+    int? LinkedWithdrawalId = null);
+
+/// <summary>以卡片與截止年月彙總的未繳期款群組；DueMonth 為 null 表示未定期限。</summary>
+public sealed record UnpaidPaymentGroup(
+    int? CardId,
+    string? CardBankName,
+    string? CardLastFourDigits,
+    string? DueMonth,
+    DateOnly? EarliestDueDate,
+    int Count,
+    decimal Amount);
+
+/// <summary>完整未繳期款彙總，不受交易或分期列表分頁影響。</summary>
+public sealed record UnpaidPaymentGroupsResponse(
+    IReadOnlyList<UnpaidPaymentGroup> Items,
+    int GroupCount,
+    int PaymentCount,
+    decimal TotalAmount);
+
+/// <summary>單一未繳期款與其原交易資訊。</summary>
+public sealed record UnpaidPaymentItem(
+    int PaymentId,
+    int InstallmentId,
+    int Period,
+    int Periods,
+    decimal Amount,
+    DateOnly? DueDate,
+    string? Description,
+    DateOnly PurchaseDate,
+    int? TransactionId,
+    int? CardId);
+
+/// <summary>指定卡片與截止月份的全部未繳期款。</summary>
+public sealed record UnpaidPaymentItemsResponse(
+    int? CardId,
+    string? DueMonth,
+    IReadOnlyList<UnpaidPaymentItem> Items,
+    int Count,
+    decimal TotalAmount);

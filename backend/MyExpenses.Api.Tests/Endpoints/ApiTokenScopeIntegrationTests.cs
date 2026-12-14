@@ -84,6 +84,58 @@ public class ApiTokenScopeIntegrationTests
         await AssertStatusCodeAsync(HttpStatusCode.Unauthorized, replay);
     }
 
+    /// <summary>驗證未繳期款彙總與明細沿用交易讀取權限，可供具 transactions:read 的 token 讀取。</summary>
+    [Theory]
+    [InlineData("/api/installments/unpaid-groups")]
+    [InlineData("/api/installments/unpaid-items?cardId=1&dueMonth=2026-07")]
+    public async Task GetUnpaidPayments_AllowsApiTokenWithTransactionsReadScope(string path)
+    {
+        await using var app = await CreateAppAsync(ApiTokenScopes.TransactionsRead);
+
+        var response = await CreateAuthorizedClient(app).GetAsync(path);
+
+        await AssertStatusCodeAsync(HttpStatusCode.OK, response);
+    }
+
+    /// <summary>驗證缺少交易讀取權限的 token 無法越權讀取未繳期款。</summary>
+    [Theory]
+    [InlineData("/api/installments/unpaid-groups")]
+    [InlineData("/api/installments/unpaid-items?cardId=1&dueMonth=2026-07")]
+    public async Task GetUnpaidPayments_RejectsApiTokenWithoutTransactionsReadScope(string path)
+    {
+        await using var app = await CreateAppAsync(ApiTokenScopes.ReportsRead, ApiTokenScopes.CreditCardsRead);
+
+        var response = await CreateAuthorizedClient(app).GetAsync(path);
+
+        await AssertStatusCodeAsync(HttpStatusCode.Forbidden, response);
+    }
+
+    /// <summary>驗證提款與匯款端點不開放 API token，即使具備全部交易權限也不能讀寫或改動帳戶餘額。</summary>
+    [Fact]
+    public async Task Withdrawals_RejectApiTokenEvenWithAllTransactionScopes()
+    {
+        await using var app = await CreateAppAsync(
+            ApiTokenScopes.TransactionsRead,
+            ApiTokenScopes.TransactionsWrite,
+            ApiTokenScopes.TransactionsDelete);
+        var client = CreateAuthorizedClient(app);
+        client.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString());
+
+        var list = await client.GetAsync("/api/withdrawals");
+        var create = await client.PostAsJsonAsync("/api/withdrawals", new
+        {
+            kind = "Atm",
+            amount = 100m,
+            date = "2026-07-01",
+            bankAccountId = 1,
+        });
+        var delete = await client.DeleteAsync("/api/withdrawals/1");
+
+        await AssertStatusCodeAsync(HttpStatusCode.Forbidden, list);
+        await AssertStatusCodeAsync(HttpStatusCode.Forbidden, create);
+        await AssertStatusCodeAsync(HttpStatusCode.Forbidden, delete);
+    }
+
     /// <summary>Verifies API tokens without scopes have no business API permissions.</summary>
     [Fact]
     public async Task GetTransactions_RejectsApiTokenWithNoScopes()
@@ -308,6 +360,8 @@ public class ApiTokenScopeIntegrationTests
         builder.Services.AddSingleton<TimeZoneService>();
         builder.Services.AddScoped<TransactionCommandService>();
         builder.Services.AddScoped<ConsumptionQueryService>();
+        builder.Services.AddScoped<InstallmentCommandService>();
+        builder.Services.AddScoped<WithdrawalCommandService>();
         builder.Services.AddDataProtection();
         builder.Services.AddHttpClient();
         builder.Services.ConfigureHttpJsonOptions(options =>
@@ -327,6 +381,8 @@ public class ApiTokenScopeIntegrationTests
         app.MapAgentContextEndpoints();
         app.MapConsumptionEndpoints();
         app.MapSettingsEndpoints();
+        app.MapInstallmentEndpoints();
+        app.MapWithdrawalEndpoints();
 
         var tokenValue = "oc_" + Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N");
         var (categoryId, cashPaymentMethodId) = await SeedAsync(app, tokenValue, scopes);

@@ -2,7 +2,7 @@
 import { ref, computed, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { ApiError, api } from '../../api'
-import type { Withdrawal, Transaction, Installment, DashboardSummary, CreditCardBill } from '../../types'
+import type { Withdrawal, Transaction, Installment, DashboardSummary, UnpaidPaymentGroupsResponse } from '../../types'
 import Icon from '../../components/ui/Icon.vue'
 import QueryState from '../../components/ui/QueryState.vue'
 import UnreadSummaryCard from '../../components/summaries/UnreadSummaryCard.vue'
@@ -65,7 +65,8 @@ const summaryQuery = useAsyncQuery<DashboardSummary>({
 })
 const withdrawalsQuery = useAsyncQuery<{ items: Withdrawal[] }>({
   key: () => ['dashboard-withdrawals', year.value, month.value],
-  query: ({ signal }) => api.withdrawals.list({ page: 1, startDate: startDate.value, endDate: endDate.value, pageSize: 50 }, { signal }),
+  // 近期提款只指 ATM（含歷史未同步紀錄），先排除網路匯款再由後端取最新五筆，與摘要口徑一致。
+  query: ({ signal }) => api.withdrawals.list({ page: 1, startDate: startDate.value, endDate: endDate.value, kind: 'Atm', pageSize: 5 }, { signal }),
 })
 const expensesQuery = useAsyncQuery<{ items: Transaction[] }>({
   key: () => ['dashboard-expenses', year.value, month.value],
@@ -75,16 +76,17 @@ const installmentsQuery = useAsyncQuery<{ items: Installment[] }>({
   key: () => ['dashboard-installments', year.value, month.value],
   query: ({ signal }) => api.installments.list({ page: 1, status: 'Active', pageSize: 50 }, { signal }),
 })
-// 近期應繳獨立查詢未繳帳單，不從近期交易推估；與月份無關，因此不隨月份切換重查。
-const billsQuery = useAsyncQuery<CreditCardBill[]>({
-  key: () => ['dashboard-upcoming-bills'],
-  query: ({ signal }) => api.creditCardBills.list({ isPaid: false }, { signal }),
-  isEmpty: result => result.length === 0,
+// 近期應繳由付款時程的完整未繳群組產生，不從近期交易推估；與月份無關，因此不隨月份切換重查。
+const unpaidGroupsQuery = useAsyncQuery<UnpaidPaymentGroupsResponse>({
+  key: () => ['dashboard-unpaid-groups'],
+  query: ({ signal }) => api.installments.unpaidGroups(undefined, { signal }),
+  isEmpty: result => result.items.length === 0,
 })
-// 依截止日取最近三筆（含已逾期），只用於提醒，不加入本期信用卡應繳合計。
-const upcomingBills = computed(() => [...(billsQuery.data.value ?? [])]
-  .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
+// 後端已依最早截止日排序；在完整彙總後只取有截止日的前三組（含逾期），只用於提醒，不加入本期信用卡應繳合計。
+const upcomingGroups = computed(() => (unpaidGroupsQuery.data.value?.items ?? [])
+  .filter(group => group.earliestDueDate !== null)
   .slice(0, 3))
+const onlyUndatedUnpaid = computed(() => upcomingGroups.value.length === 0 && (unpaidGroupsQuery.data.value?.items.length ?? 0) > 0)
 
 const { preferences, update: updatePreferences } = useWorkspacePreferences()
 const blockLabels: Record<DashboardBlock, string> = { upcomingBills: '近期應繳', activity: '近期活動', summary: '摘要列' }
@@ -397,34 +399,46 @@ function formatDateMMDD(d: string): string {
 
       <!-- 可配置區塊依本機偏好排序與隱藏；初始全部顯示。 -->
       <template v-for="block in visibleBlocks" :key="block">
-        <!-- 近期應繳：獨立查詢未繳帳單，失敗時顯示錯誤與重試，不會誤報為沒有欠款。 -->
+        <!-- 近期應繳：獨立查詢未繳期款群組，失敗時顯示錯誤與重試，不會誤報為沒有欠款。 -->
         <section v-if="block === 'upcomingBills'" data-testid="dashboard-block-upcomingBills" aria-labelledby="dashboard-upcoming-heading" class="rounded-2xl border border-border-subtle bg-bg-card p-5">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h2 id="dashboard-upcoming-heading" class="text-base font-semibold text-text-primary">近期應繳</h2>
             <router-link to="/installments" class="inline-flex min-h-11 items-center text-xs font-medium text-accent-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring rounded">前往信用卡交易</router-link>
           </div>
-          <p class="text-xs text-text-tertiary">依截止日列出最近三筆未繳帳單；截止日可能落在其他月份，未計入本期信用卡應繳。</p>
+          <p class="text-xs text-text-tertiary">依最早截止日列出前三組未繳應付款（卡片＋截止月份，系統估算）；截止日可能落在其他月份，未計入本期信用卡應繳。</p>
           <div class="mt-3">
             <QueryState
-              :status="billsQuery.status.value"
-              :error-message="queryErrorMessage(billsQuery.error.value)"
-              empty-message="目前沒有未繳帳單"
-              :last-success-at="billsQuery.lastSuccessAt.value"
-              :retry="billsQuery.retry"
+              :status="unpaidGroupsQuery.status.value"
+              :error-message="queryErrorMessage(unpaidGroupsQuery.error.value)"
+              empty-message="目前沒有未繳應付款"
+              :last-success-at="unpaidGroupsQuery.lastSuccessAt.value"
+              :retry="unpaidGroupsQuery.retry"
             >
-              <ul class="divide-y divide-border-subtle">
-                <li v-for="bill in upcomingBills" :key="bill.id" data-testid="dashboard-upcoming-bill" class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5">
-                  <span class="min-w-0 flex-1 text-sm text-text-primary">{{ bill.card?.bankName }} ({{ bill.card?.lastFourDigits }})</span>
-                  <span class="text-sm tabular-nums text-text-secondary">{{ formatDateOnly(bill.dueDate) }}</span>
+              <p v-if="onlyUndatedUnpaid" class="py-2 text-sm text-text-secondary">
+                目前只有未定期限的未繳期款，請
+                <router-link to="/installments" class="font-medium text-accent-primary hover:underline">查看明細</router-link>。
+              </p>
+              <ul v-else class="divide-y divide-border-subtle">
+                <li v-for="group in upcomingGroups" :key="`${group.cardId}-${group.dueMonth}`" data-testid="dashboard-upcoming-bill" class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5">
+                  <span class="min-w-0 flex-1 text-sm text-text-primary">
+                    {{ group.cardId === null ? '未指定信用卡' : `${group.cardBankName} (${group.cardLastFourDigits})` }}
+                    <span class="text-text-tertiary">· {{ group.dueMonth }}</span>
+                  </span>
+                  <span class="text-sm tabular-nums text-text-secondary">{{ formatDateOnly(group.earliestDueDate!) }}</span>
                   <span
                     class="text-xs font-medium"
                     :class="{
-                      'text-color-expense-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'overdue',
-                      'text-color-warning-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'soon',
-                      'text-text-secondary': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'normal',
+                      'text-color-expense-text': describeDueDate(group.earliestDueDate!, timeZone.getToday()).tone === 'overdue',
+                      'text-color-warning-text': describeDueDate(group.earliestDueDate!, timeZone.getToday()).tone === 'soon',
+                      'text-text-secondary': describeDueDate(group.earliestDueDate!, timeZone.getToday()).tone === 'normal',
                     }"
-                  >{{ describeDueDate(bill.dueDate, timeZone.getToday()).text }}</span>
-                  <span class="text-right text-sm font-semibold tabular-nums text-text-primary">{{ formatMoney(bill.totalAmount) }}</span>
+                  >{{ describeDueDate(group.earliestDueDate!, timeZone.getToday()).text }}</span>
+                  <span class="text-right text-sm font-semibold tabular-nums text-text-primary">{{ formatMoney(group.amount) }}</span>
+                  <router-link
+                    :to="group.cardId === null ? '/installments' : { path: '/installments', query: { cardId: String(group.cardId) } }"
+                    class="inline-flex min-h-11 items-center text-xs font-medium text-accent-primary hover:underline"
+                    :aria-label="`查看 ${group.cardBankName ?? '未指定信用卡'} ${group.dueMonth} 應繳明細`"
+                  >明細</router-link>
                 </li>
               </ul>
             </QueryState>

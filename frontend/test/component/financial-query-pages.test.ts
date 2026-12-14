@@ -24,7 +24,7 @@ function mockReferenceData(): void {
   vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
   vi.spyOn(api.bankAccounts, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100, baseCurrency: 'TWD', totalBalanceInBaseCurrency: 0, exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true })
   vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: [{ id: 5, bankName: '測試銀行', lastFourDigits: '5555', statementDay: 1, dueDay: 15, creditLimit: 1000, createdAt: '', updatedAt: '' }], total: 1, page: 1, pageSize: 100 })
-  vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
 }
 
 /** 在指定網址掛載對應頁面。 */

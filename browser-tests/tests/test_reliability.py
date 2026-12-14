@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Page, Route, expect
+from tests.conftest import route_empty_unpaid_groups
 
 
 EMPTY_INSTALLMENTS = {
@@ -93,6 +94,8 @@ def test_dashboard_partial_failure(mocked_page: Page) -> None:
         route_json(route, {"title": "Credit card transactions unavailable"}, status=503)
 
     mocked_page.route("**/api/installments**", installments_failure)
+
+    route_empty_unpaid_groups(mocked_page)
     mocked_page.goto("/dashboard")
 
     expect(mocked_page.get_by_text("提款合計", exact=True)).to_be_visible()
@@ -189,6 +192,7 @@ def _install_dashboard_layout_routes(page: Page) -> None:
     page.route("**/api/withdrawals**", lambda route: route_json(route, {"items": [withdrawal], "total": 1, "page": 1, "pageSize": 50}))
     page.route("**/api/transactions**", lambda route: route_json(route, {"items": [expense], "total": 1, "page": 1, "pageSize": 50}))
     page.route("**/api/installments**", lambda route: route_json(route, {"items": [installment], "total": 1, "page": 1, "pageSize": 50}))
+    route_empty_unpaid_groups(page)
 
 
 def _wait_dashboard_layout_data(page: Page, context: dict[str, Any]) -> None:
@@ -1004,6 +1008,8 @@ def test_interrupted_installment_request_recovers(mocked_page: Page) -> None:
         route_json(route, EMPTY_INSTALLMENTS)
 
     mocked_page.route("**/api/installments**", installments_request)
+
+    route_empty_unpaid_groups(mocked_page)
     mocked_page.goto("/installments")
     mocked_page.get_by_role("button", name="重試").first.click()
 
@@ -1031,6 +1037,8 @@ def test_explicit_payment_state(mocked_page: Page) -> None:
         route_json(route, updated_installment)
 
     mocked_page.route("**/api/installments**", list_installments)
+
+    route_empty_unpaid_groups(mocked_page)
     mocked_page.route("**/api/installments/7", get_installment)
     mocked_page.route("**/api/installments/7/payments/71", mark_payment)
     mocked_page.goto("/installments")

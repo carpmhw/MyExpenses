@@ -9,7 +9,7 @@ import { mountWithAppProviders } from '../support/render'
 
 const accounts = [1, 2].map(id => ({ id, bankName: `銀行${id}`, accountNumber: '12345', currencyCode: 'TWD' as const, balance: 100, accountType: '活期', createdAt: '2026-08-01T00:00:00Z', updatedAt: '2026-08-01T00:00:00Z', convertedBalance: 100 }))
 const cards = [1, 2].map(id => ({ id, bankName: `銀行${id}`, lastFourDigits: '1234', statementDay: 1, dueDay: 15, creditLimit: 1000, createdAt: '2026-08-01T00:00:00Z', updatedAt: '2026-08-01T00:00:00Z' }))
-const withdrawal = { id: 7, bankAccountId: 1, bankAccount: accounts[0]!, amount: 100, date: '2026-08-02', description: '既有提款' }
+const withdrawal = { id: 7, kind: 'Atm' as const, bankAccountId: 1, bankAccount: accounts[0]!, amount: 100, date: '2026-08-02', description: '既有提款', balanceApplied: true, appliedCurrencyCode: 'TWD' as const, cardId: null, card: null, dueMonth: null, selectedTotal: null, difference: null, payments: [] }
 const installment: Installment = { id: 7, transactionId: null, cardId: 1, card: cards[0]!, totalAmount: 100, periods: 1, perPeriod: 100, remainingPeriods: 1, status: 'Active', purchaseDate: '2026-08-02', createdAt: '2026-08-02T00:00:00Z', description: '既有交易', transaction: null, payments: [] }
 
 // 種入完整的外部列表回應，表單與 query／mutation 邏輯使用真實元件。
@@ -18,7 +18,7 @@ function mockPageData(historyId = 1): void {
   vi.spyOn(api.creditCards, 'list').mockImplementation(async () => ({ items: [...cards], total: 2, page: 1, pageSize: 100 }))
   vi.spyOn(api.withdrawals, 'list').mockResolvedValue({ items: [{ ...withdrawal, bankAccountId: historyId, bankAccount: { ...accounts[0]!, id: historyId } }], total: 1, page: 1, pageSize: 15, summary: { count: 1, totalAmount: 100, averageAmount: 100, maxAmount: 100, baseCurrency: 'TWD', exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true, totalAmountInBaseCurrency: 100 } })
   vi.spyOn(api.installments, 'list').mockResolvedValue({ items: [{ ...installment, cardId: historyId, card: { ...cards[0]!, id: historyId } }], total: 1, page: 1, pageSize: 15, summary: { totalCount: 1, activeCount: 1, dueAmount: 100, duePaymentCount: 1 } })
-  vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
 }
 
 // 取得目前 modal，避免跨次開啟沿用已卸載的 DOM。
@@ -90,7 +90,7 @@ for (const kind of ['withdrawal', 'installment'] as const) {
       fillDetails(periods)
       dialog().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
       await flushPromises()
-      if (kind === 'withdrawal') expect(bankCreate).toHaveBeenCalledWith(expect.objectContaining({ bankAccountId: 1, amount: 100 }))
+      if (kind === 'withdrawal') expect(bankCreate).toHaveBeenCalledWith(expect.objectContaining({ kind: 'Atm', bankAccountId: 1, amount: 100 }), expect.any(String))
       else expect(cardCreate).toHaveBeenCalledWith(expect.objectContaining({ cardId: 1, periods }), expect.any(String))
       expect(document.querySelector('[role="dialog"]')).toBeNull()
       expect(bankDefault).not.toHaveBeenCalled()

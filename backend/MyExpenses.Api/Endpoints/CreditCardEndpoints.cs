@@ -87,6 +87,9 @@ public static class CreditCardEndpoints
         {
             var card = await db.CreditCards.FindAsync(id);
             if (card is null) return Results.NotFound();
+            // 匯款紀錄以限制刪除外鍵指向卡片；保留匯款來源，不讓刪卡破壞繳款歷史。
+            if (await db.Withdrawals.AnyAsync(withdrawal => withdrawal.CardId == id))
+                return Results.Conflict(new { error = "此信用卡已有網路匯款紀錄，無法刪除", code = "card_has_transfers" });
 
             db.CreditCards.Remove(card);
             await db.SaveChangesAsync();

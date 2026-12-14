@@ -30,8 +30,6 @@ public class CreditCard : IValidatableObject
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 
-    public ICollection<CreditCardBill> Bills { get; set; } = new List<CreditCardBill>();
-
     /// <summary>Validates optional credit card metadata against supported card network values.</summary>
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {

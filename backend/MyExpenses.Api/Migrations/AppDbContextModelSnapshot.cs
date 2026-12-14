@@ -12,7 +12,6 @@ namespace MyExpenses.Api.Migrations
     [DbContext(typeof(AppDbContext))]
     partial class AppDbContextModelSnapshot : ModelSnapshot
     {
-        /// <summary>建立目前資料庫模型快照，供後續 migration 比對。</summary>
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
@@ -225,39 +224,6 @@ namespace MyExpenses.Api.Migrations
                     b.ToTable("CreditCards", (string)null);
                 });
 
-            modelBuilder.Entity("MyExpenses.Api.Models.CreditCardBill", b =>
-                {
-                    b.Property<int>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("CardId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateOnly>("DueDate")
-                        .HasColumnType("TEXT");
-
-                    b.Property<bool>("IsPaid")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<decimal>("PaidAmount")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.Property<string>("Period")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("TEXT");
-
-                    b.Property<decimal>("TotalAmount")
-                        .HasColumnType("decimal(18,2)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("CardId");
-
-                    b.ToTable("CreditCardBills", (string)null);
-                });
-
             modelBuilder.Entity("MyExpenses.Api.Models.HistoricalAdjustedPrice", b =>
                 {
                     b.Property<long>("Id")
@@ -375,6 +341,9 @@ namespace MyExpenses.Api.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("TransactionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("WithdrawalId")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
@@ -987,7 +956,19 @@ namespace MyExpenses.Api.Migrations
                     b.Property<decimal>("Amount")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<string>("AppliedCurrencyCode")
+                        .HasMaxLength(3)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("BalanceApplied")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(false);
+
                     b.Property<int>("BankAccountId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("CardId")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateOnly>("Date")
@@ -997,13 +978,59 @@ namespace MyExpenses.Api.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("TEXT");
 
+                    b.Property<decimal?>("Difference")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("DueMonth")
+                        .HasMaxLength(7)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Atm");
+
+                    b.Property<decimal?>("SelectedTotal")
+                        .HasColumnType("decimal(18,2)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("BankAccountId");
 
+                    b.HasIndex("CardId");
+
                     b.HasIndex("Date");
 
+                    b.HasIndex("Kind", "Date");
+
                     b.ToTable("Withdrawals", (string)null);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.WithdrawalPayment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int>("InstallmentPaymentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("WithdrawalId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InstallmentPaymentId")
+                        .IsUnique();
+
+                    b.HasIndex("WithdrawalId");
+
+                    b.ToTable("WithdrawalPayments", (string)null);
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.ApiToken", b =>
@@ -1015,17 +1042,6 @@ namespace MyExpenses.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
-                });
-
-            modelBuilder.Entity("MyExpenses.Api.Models.CreditCardBill", b =>
-                {
-                    b.HasOne("MyExpenses.Api.Models.CreditCard", "Card")
-                        .WithMany("Bills")
-                        .HasForeignKey("CardId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
-
-                    b.Navigation("Card");
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.Installment", b =>
@@ -1215,7 +1231,33 @@ namespace MyExpenses.Api.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("MyExpenses.Api.Models.CreditCard", "Card")
+                        .WithMany()
+                        .HasForeignKey("CardId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("BankAccount");
+
+                    b.Navigation("Card");
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.WithdrawalPayment", b =>
+                {
+                    b.HasOne("MyExpenses.Api.Models.InstallmentPayment", "InstallmentPayment")
+                        .WithOne("WithdrawalLink")
+                        .HasForeignKey("MyExpenses.Api.Models.WithdrawalPayment", "InstallmentPaymentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("MyExpenses.Api.Models.Withdrawal", "Withdrawal")
+                        .WithMany("Payments")
+                        .HasForeignKey("WithdrawalId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("InstallmentPayment");
+
+                    b.Navigation("Withdrawal");
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.Category", b =>
@@ -1223,19 +1265,24 @@ namespace MyExpenses.Api.Migrations
                     b.Navigation("Transactions");
                 });
 
-            modelBuilder.Entity("MyExpenses.Api.Models.CreditCard", b =>
-                {
-                    b.Navigation("Bills");
-                });
-
             modelBuilder.Entity("MyExpenses.Api.Models.Installment", b =>
                 {
                     b.Navigation("Payments");
                 });
 
+            modelBuilder.Entity("MyExpenses.Api.Models.InstallmentPayment", b =>
+                {
+                    b.Navigation("WithdrawalLink");
+                });
+
             modelBuilder.Entity("MyExpenses.Api.Models.Stock", b =>
                 {
                     b.Navigation("Transactions");
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.Withdrawal", b =>
+                {
+                    b.Navigation("Payments");
                 });
 #pragma warning restore 612, 618
         }

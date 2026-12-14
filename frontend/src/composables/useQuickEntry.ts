@@ -39,3 +39,35 @@ export function useQuickEntryTarget(kinds: QuickEntryKind[], open: (kind: QuickE
   watch(pending, consume)
   onMounted(consume)
 }
+
+/** 由應繳群組發起繳款時預選的卡片與截止月份。 */
+export interface CardPaymentIntent {
+  cardId: number
+  dueMonth: string
+}
+
+/**
+ * 繳款意圖與快速新增相同只放記憶體，不寫入網址，重新整理或返回不會重播；
+ * 提款頁掛載或意圖變更時消費一次並開啟預選卡片月份的網路匯款表單。
+ */
+const pendingCardPayment = ref<CardPaymentIntent | null>(null)
+
+/** 設定繳款意圖並導向提款與轉帳頁；導覽失敗時清除意圖。 */
+export async function requestCardPayment(router: Router, intent: CardPaymentIntent): Promise<void> {
+  pendingCardPayment.value = intent
+  if (router.currentRoute.value.path === '/withdrawals') return
+  const failure = await router.push('/withdrawals')
+  if (failure || router.currentRoute.value.path !== '/withdrawals') pendingCardPayment.value = null
+}
+
+/** 提款頁註冊繳款意圖處理；先清除再開啟，避免錯誤時留下可重播的意圖。 */
+export function useCardPaymentTarget(open: (intent: CardPaymentIntent) => void): void {
+  function consume(): void {
+    const intent = pendingCardPayment.value
+    if (!intent) return
+    pendingCardPayment.value = null
+    open(intent)
+  }
+  watch(pendingCardPayment, consume)
+  onMounted(consume)
+}

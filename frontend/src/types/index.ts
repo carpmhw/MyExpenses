@@ -67,6 +67,8 @@ export interface InstallmentPayment {
   paidDate: string | null
   dueDate: string | null
   isPaid: boolean
+  /** 由網路匯款結清時的匯款識別；不可直接取消或改實繳日。 */
+  linkedWithdrawalId?: number | null
 }
 
 export interface InstallmentListSummary {
@@ -152,15 +154,43 @@ export interface CreditCard {
   updatedAt: string
 }
 
-export interface CreditCardBill {
-  id: number
-  cardId: number
-  period: string
+/** 依卡片與截止年月彙總的未繳期款群組；dueMonth 為 null 表示未定期限（系統估算，非銀行正式帳單）。 */
+export interface UnpaidPaymentGroup {
+  cardId: number | null
+  cardBankName: string | null
+  cardLastFourDigits: string | null
+  dueMonth: string | null
+  earliestDueDate: string | null
+  count: number
+  amount: number
+}
+
+export interface UnpaidPaymentGroupsResponse {
+  items: UnpaidPaymentGroup[]
+  groupCount: number
+  paymentCount: number
   totalAmount: number
-  paidAmount: number
-  dueDate: string
-  isPaid: boolean
-  card: CreditCard
+}
+
+export interface UnpaidPaymentItem {
+  paymentId: number
+  installmentId: number
+  period: number
+  periods: number
+  amount: number
+  dueDate: string | null
+  description: string | null
+  purchaseDate: string
+  transactionId: number | null
+  cardId: number | null
+}
+
+export interface UnpaidPaymentItemsResponse {
+  cardId: number | null
+  dueMonth: string | null
+  items: UnpaidPaymentItem[]
+  count: number
+  totalAmount: number
 }
 
 export type CurrencyCode = 'TWD' | 'USD' | 'JPY' | 'CNY' | 'HKD'
@@ -649,13 +679,68 @@ export interface PaymentMethod {
   color: string
 }
 
+export type WithdrawalKind = 'Atm' | 'CardTransfer'
+
+/** 提款回應內的扣款帳戶現況；updatedAt 供帳戶表單偵測過期資料。 */
+export interface WithdrawalBankAccount {
+  id: number
+  bankName: string
+  accountNumber: string
+  currencyCode: CurrencyCode
+  balance: number
+  updatedAt: string
+}
+
+export interface WithdrawalPaymentLink {
+  installmentPaymentId: number
+  installmentId: number
+  period: number
+  periods: number
+  amount: number
+  dueDate: string | null
+  description: string | null
+}
+
 export interface Withdrawal {
   id: number
+  kind: WithdrawalKind
   amount: number
   date: string
   description: string | null
   bankAccountId: number
-  bankAccount: BankAccount
+  bankAccount: WithdrawalBankAccount
+  /** 是否已同步扣帳；升級前的歷史提款為 false，編刪不影響餘額。 */
+  balanceApplied: boolean
+  appliedCurrencyCode: CurrencyCode | null
+  cardId: number | null
+  card: { id: number; bankName: string; lastFourDigits: string } | null
+  dueMonth: string | null
+  selectedTotal: number | null
+  difference: number | null
+  payments: WithdrawalPaymentLink[]
+}
+
+/** 建立提款或網路匯款的命令；不含同步旗標，由後端決定。 */
+export interface CreateWithdrawalRequest {
+  kind: WithdrawalKind
+  amount: number
+  date: string
+  bankAccountId: number
+  description?: string | null
+  cardId?: number
+  dueMonth?: string
+  installmentPaymentIds?: number[]
+  expectedSelectedTotal?: number
+  confirmedDifference?: number
+  confirmedResultingBalance?: number
+}
+
+export interface UpdateWithdrawalRequest {
+  amount: number
+  date: string
+  bankAccountId: number
+  description?: string | null
+  confirmedResultingBalance?: number
 }
 
 export interface WithdrawalListSummary {
@@ -668,6 +753,10 @@ export interface WithdrawalListSummary {
   exchangeRateIsStale: boolean
   conversionAvailable: boolean
   totalAmountInBaseCurrency: number
+  atmAmount: number
+  atmCount: number
+  cardTransferAmount: number
+  cardTransferCount: number
 }
 
 export interface WithdrawalListResponse extends PaginatedResponse<Withdrawal> {

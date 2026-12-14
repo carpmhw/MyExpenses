@@ -27,6 +27,8 @@ services:
       - "Bootstrap__Secret=${MYEXPENSES_BOOTSTRAP_SECRET:-}"
       - "Auth__CookieSecure=${MYEXPENSES_COOKIE_SECURE:-false}"
       - "TZ=${TZ:-Asia/Taipei}"
+      # 舊信用卡帳單退役：非空資料須先核對 /app/data/backups 內的匯出檔，再填入啟動錯誤提供的 SHA-256；預設空值會阻擋刪表。
+      - "LegacyCreditCardBills__ConfirmedExportSha256=${MYEXPENSES_LEGACY_BILLS_EXPORT_SHA256:-}"
       # Remote 模式必須由 operator 明確設定其中一個 trusted proxy/network entry。
       - Deployment__TrustedProxies__0
       - Deployment__TrustedNetworks__0

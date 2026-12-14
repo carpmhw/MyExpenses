@@ -65,7 +65,7 @@ function mockPageData(items: Installment[] = []): void {
     },
   })
   vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: [card], total: 1, page: 1, pageSize: 999 })
-  vi.spyOn(api.creditCardBills, 'list').mockResolvedValue([])
+  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
 }
 
 // 開啟信用卡交易新增視窗並回傳其 DOM 節點。

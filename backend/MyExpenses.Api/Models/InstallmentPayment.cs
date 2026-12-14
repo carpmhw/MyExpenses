@@ -1,3 +1,6 @@
+using System.ComponentModel.DataAnnotations.Schema;
+using System.Text.Json.Serialization;
+
 namespace MyExpenses.Api.Models;
 
 public class InstallmentPayment
@@ -13,4 +16,11 @@ public class InstallmentPayment
     public DateOnly? DueDate { get; set; }
 
     public Installment Installment { get; set; } = null!;
+    /// <summary>結清此期款的網路匯款關聯；序列化時只公開 LinkedWithdrawalId 以避免循環。</summary>
+    [JsonIgnore]
+    public WithdrawalPayment? WithdrawalLink { get; set; }
+
+    /// <summary>已載入關聯時回傳結清此期的匯款識別；查詢未 Include 關聯時為 null。</summary>
+    [NotMapped]
+    public int? LinkedWithdrawalId => WithdrawalLink?.WithdrawalId;
 }

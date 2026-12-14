@@ -52,6 +52,75 @@ public sealed class DashboardSummaryApiContractTests
         Assert.Contains("缺少 USD 匯率", body.RootElement.GetProperty("detail").GetString());
     }
 
+    /// <summary>
+    /// 驗證 ATM 10,000、網路匯款 15,000、一般支出 6,000 時可支配餘額為 4,000；前期比較與最新五筆近期提款
+    /// 同樣只計 ATM（含未同步歷史），匯款與差額不增加消費。
+    /// </summary>
+    [Fact]
+    public async Task GetDashboardSummary_CountsOnlyAtmWithdrawals()
+    {
+        await using var app = await CreateAppAsync();
+        using (var scope = app.App.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var account = new BankAccount { BankName = "銀行", AccountNumber = "12345", AccountType = "活期" };
+            var card = new CreditCard { BankName = "卡", LastFourDigits = "1234", StatementDay = 1, DueDay = 15 };
+            var category = new Category { Name = "餐飲", Type = CategoryType.Expense };
+            db.AddRange(account, card, category);
+            await db.SaveChangesAsync();
+            for (var day = 1; day <= 5; day++)
+            {
+                db.Withdrawals.Add(new Withdrawal
+                {
+                    BankAccountId = account.Id,
+                    Amount = 2000m,
+                    Date = new DateOnly(2026, 6, day),
+                    BalanceApplied = day > 2,
+                    AppliedCurrencyCode = day > 2 ? "TWD" : null,
+                });
+            }
+            db.Withdrawals.AddRange(
+                Transfer(account.Id, card.Id, 15000m, new DateOnly(2026, 6, 20), -90m),
+                new Withdrawal { BankAccountId = account.Id, Amount = 1000m, Date = new DateOnly(2026, 5, 3) },
+                Transfer(account.Id, card.Id, 9000m, new DateOnly(2026, 5, 20), 15m));
+            db.Transactions.AddRange(
+                new Transaction { Type = TransactionType.Expense, Amount = 6000m, Date = new DateOnly(2026, 6, 8), CategoryId = category.Id },
+                new Transaction { Type = TransactionType.Expense, Amount = 400m, Date = new DateOnly(2026, 5, 8), CategoryId = category.Id });
+            await db.SaveChangesAsync();
+        }
+        var client = app.App.GetTestClient();
+
+        using var summary = JsonDocument.Parse(await (await client
+            .GetAsync("/api/reports/dashboard-summary?year=2026&month=6")).Content.ReadAsStringAsync());
+        using var recent = JsonDocument.Parse(await (await client
+            .GetAsync("/api/withdrawals?startDate=2026-06-01&endDate=2026-06-30&kind=Atm&page=1&pageSize=5")).Content.ReadAsStringAsync());
+
+        Assert.Equal(10000m, summary.RootElement.GetProperty("totalWithdrawals").GetDecimal());
+        Assert.Equal(5, summary.RootElement.GetProperty("withdrawalCount").GetInt32());
+        Assert.Equal(4000m, summary.RootElement.GetProperty("disposableBalance").GetDecimal());
+        Assert.Equal(600m, summary.RootElement.GetProperty("previousDisposableBalance").GetDecimal());
+        var items = recent.RootElement.GetProperty("items");
+        Assert.Equal(5, items.GetArrayLength());
+        Assert.All(items.EnumerateArray(), item => Assert.Equal("Atm", item.GetProperty("kind").GetString()));
+        Assert.Equal(10000m, recent.RootElement.GetProperty("summary").GetProperty("totalAmount").GetDecimal());
+    }
+
+    /// <summary>建立已結清的網路匯款測試資料。</summary>
+    private static Withdrawal Transfer(int accountId, int cardId, decimal amount, DateOnly date, decimal difference)
+        => new()
+        {
+            BankAccountId = accountId,
+            Amount = amount,
+            Date = date,
+            Kind = WithdrawalKind.CardTransfer,
+            BalanceApplied = true,
+            AppliedCurrencyCode = "TWD",
+            CardId = cardId,
+            DueMonth = date.ToString("yyyy-MM"),
+            SelectedTotal = amount - difference,
+            Difference = difference,
+        };
+
     /// <summary>建立 SQLite、固定缺率服務與 Dashboard endpoint 的最小測試 host。</summary>
     private static async Task<TestApp> CreateAppAsync()
     {
@@ -68,6 +137,9 @@ public sealed class DashboardSummaryApiContractTests
             Default = "Asia/Taipei",
         })));
         builder.Services.AddSingleton<IExchangeRateService>(new MissingUsdExchangeRateService());
+        builder.Services.AddScoped<WithdrawalCommandService>();
+        builder.Services.ConfigureHttpJsonOptions(options =>
+            options.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
         var app = builder.Build();
         using (var scope = app.Services.CreateScope())
         {
@@ -75,6 +147,7 @@ public sealed class DashboardSummaryApiContractTests
             await db.Database.EnsureCreatedAsync();
         }
         app.MapReportEndpoints();
+        app.MapWithdrawalEndpoints();
         await app.StartAsync();
         return new TestApp(app, connection);
     }

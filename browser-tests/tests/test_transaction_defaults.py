@@ -91,7 +91,7 @@ def _entry_path(resource: str) -> str:
 
 def _open_new(page: Page, resource: str) -> None:
     """透過實際頁面按鈕開啟表單，等待 modal 可見。"""
-    page.get_by_role("button", name="+ 新增提款" if resource == "bank-accounts" else "+ 新增交易", exact=True).click()
+    page.get_by_role("button", name="+ 新增提款與轉帳" if resource == "bank-accounts" else "+ 新增交易", exact=True).click()
     expect(page.get_by_role("dialog")).to_be_visible()
 
 

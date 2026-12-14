@@ -7,11 +7,15 @@ namespace MyExpenses.Api.Services;
 public sealed class DatabaseStartupCoordinator : IStartupReadiness
 {
     private readonly SqliteBackupService _backupService;
+    private readonly CreditCardBillRetirementOptions? _creditCardBillRetirement;
 
     /// <summary>建立使用指定 SQLite backup service 的 startup coordinator。</summary>
-    public DatabaseStartupCoordinator(SqliteBackupService backupService)
+    public DatabaseStartupCoordinator(
+        SqliteBackupService backupService,
+        CreditCardBillRetirementOptions? creditCardBillRetirement = null)
     {
         _backupService = backupService ?? throw new ArgumentNullException(nameof(backupService));
+        _creditCardBillRetirement = creditCardBillRetirement;
     }
 
     /// <summary>表示 startup 的 migration 與初始化階段是否已全部成功完成。</summary>
@@ -29,6 +33,7 @@ public sealed class DatabaseStartupCoordinator : IStartupReadiness
 
         await SingleOwnerIntegrityPreflight.ValidateAsync(db, cancellationToken);
         await InstallmentIntegrityPreflight.ValidateAsync(db, cancellationToken);
+        await CreditCardBillRetirementPreflight.ValidateAsync(db, _creditCardBillRetirement, cancellationToken);
 
         var existingDatabase = IsExistingDatabaseFile(db);
         var pendingMigrations = (await db.Database

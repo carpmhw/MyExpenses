@@ -36,6 +36,15 @@ public sealed class FullStartupProgramTests
         using var client = factory.CreateClient();
 
         await AssertReadyAsync(client);
+        // 舊帳單 API 已退役：實際 Program 不再註冊任何 /api/credit-card-bills 路由，改由未繳期款查詢取代。
+        var routes = factory.Services
+            .GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>()
+            .Endpoints.OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
+            .Select(endpoint => endpoint.RoutePattern.RawText ?? string.Empty)
+            .ToList();
+        Assert.DoesNotContain(routes, route => route.Contains("credit-card-bills", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("/api/installments/unpaid-groups", routes);
+        Assert.Contains("/api/installments/unpaid-items", routes);
 
         await using var db = CreateDbContext(temporaryDirectory.RootPath, isProduction: false);
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());

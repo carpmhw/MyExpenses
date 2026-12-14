@@ -168,13 +168,6 @@ public class AppDbContextStringNormalizationTests
             Frequency = " Daily ",
             TimeOfDay = " 08:00 ",
         };
-        var bill = new CreditCardBill
-        {
-            Card = card,
-            Period = " 2026-07 ",
-            TotalAmount = 100m,
-            DueDate = new DateOnly(2026, 7, 20),
-        };
         var snapshot = new SnapshotBatch
         {
             Name = "  Generated snapshot  ",
@@ -199,13 +192,12 @@ public class AppDbContextStringNormalizationTests
             ],
         };
 
-        db.AddRange(card, setting, autoSnapshotConfig, bill, snapshot);
+        db.AddRange(card, setting, autoSnapshotConfig, snapshot);
         await db.SaveChangesAsync();
 
         Assert.Equal("Asia/Taipei", setting.TimeZoneId);
         Assert.Equal(" Daily ", autoSnapshotConfig.Frequency);
         Assert.Equal(" 08:00 ", autoSnapshotConfig.TimeOfDay);
-        Assert.Equal(" 2026-07 ", bill.Period);
         Assert.Equal("  Generated snapshot  ", snapshot.Name);
         Assert.Equal("  Generated notes  ", snapshot.Notes);
         Assert.Equal("  Generated bank  ", snapshot.BankDetails[0].BankName);

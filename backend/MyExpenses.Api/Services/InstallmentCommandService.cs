@@ -264,11 +264,19 @@ public sealed class InstallmentCommandService
     {
         var installment = await _db.Installments
             .Include(item => item.Payments.OrderBy(payment => payment.Period))
+            .ThenInclude(payment => payment.WithdrawalLink)
             .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (installment is null)
             throw NotFoundError("分期不存在");
 
         InstallmentCommandValidator.ValidateSchedule(request.TotalAmount, request.Periods, request.PurchaseDate);
+        if (installment.Payments.Any(payment => payment.WithdrawalLink is not null)
+            && HasPaidScheduleConflict(installment, request))
+        {
+            throw TransferLinkedError(
+                "此分期有期款由網路匯款結清，請先刪除對應匯款再重建時程",
+                installment.Payments.First(payment => payment.WithdrawalLink is not null).LinkedWithdrawalId);
+        }
         var paidPayments = installment.Payments.Where(payment => payment.IsPaid).ToList();
         if (paidPayments.Count > request.Periods)
             throw ValidationError("新的期數不可少於已繳期數");
@@ -352,11 +360,20 @@ public sealed class InstallmentCommandService
         if (request.IsPaid is null)
             throw ValidationError("請指定付款狀態");
 
-        var payment = await _db.InstallmentPayments.FirstOrDefaultAsync(
-            item => item.Id == paymentId && item.InstallmentId == installmentId,
-            cancellationToken);
+        var payment = await _db.InstallmentPayments
+            .Include(item => item.WithdrawalLink)
+            .FirstOrDefaultAsync(
+                item => item.Id == paymentId && item.InstallmentId == installmentId,
+                cancellationToken);
         if (payment is null)
             throw NotFoundError("付款期數不存在");
+        if (payment.WithdrawalLink is not null)
+        {
+            // 重送相同的已繳狀態與日期視為無副作用的成功；其他變更須經由刪除匯款還原。
+            if (request.IsPaid.Value && request.PaidDate == payment.PaidDate)
+                return await LoadInstallmentAsync(installmentId, cancellationToken);
+            throw TransferLinkedError("此期款由網路匯款結清，請至匯款紀錄更正", payment.LinkedWithdrawalId);
+        }
 
         try
         {
@@ -550,6 +567,7 @@ public sealed class InstallmentCommandService
             .Include(item => item.Transaction).ThenInclude(item => item!.PaymentMethod)
             .Include(item => item.Card)
             .Include(item => item.Payments.OrderBy(payment => payment.Period))
+            .ThenInclude(payment => payment.WithdrawalLink)
             .FirstOrDefaultAsync(item => item.Id == installmentId.Value, cancellationToken);
         if (installment is null)
             throw ResultUnavailableError();
@@ -607,7 +625,8 @@ public sealed class InstallmentCommandService
                     payment.Amount,
                     payment.PaidDate,
                     payment.IsPaid,
-                    payment.DueDate))
+                    payment.DueDate,
+                    payment.LinkedWithdrawalId))
                 .ToList());
 
     /// <summary>Creates a validation failure for malformed financial input.</summary>
@@ -625,6 +644,15 @@ public sealed class InstallmentCommandService
     /// <summary>Creates a conflict failure for an idempotency or persistence conflict.</summary>
     private static FinancialCommandException ConflictError(string detail)
         => new((int)HttpStatusCode.Conflict, "Financial command conflict", detail);
+
+    /// <summary>建立期款已由匯款結清、不可直接改動的衝突錯誤，並附上匯款識別供介面引導。</summary>
+    public static FinancialCommandException TransferLinkedError(string detail, int? withdrawalId)
+        => new(
+            (int)HttpStatusCode.Conflict,
+            "Financial command conflict",
+            detail,
+            "payment_linked_to_transfer",
+            new Dictionary<string, object?> { ["withdrawalId"] = withdrawalId });
 
     /// <summary>建立已提交但結果已不存在的安全重播錯誤。</summary>
     private static FinancialCommandException ResultUnavailableError()

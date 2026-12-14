@@ -5,6 +5,16 @@ export interface ApiTypedErrorDetails {
   availableShares?: number
   requestedShares?: number
   tradeDate?: string
+  /** 提款與匯款確認所需的最新帳戶與勾選資訊。 */
+  currentBalance?: number
+  deduction?: number
+  resultingBalance?: number
+  currencyCode?: string
+  selectedTotal?: number
+  difference?: number
+  requiresBalanceConfirmation?: boolean
+  requiresDifferenceConfirmation?: boolean
+  withdrawalId?: number
 }
 
 export interface ApiErrorDetails {

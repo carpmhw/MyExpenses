@@ -2,7 +2,7 @@
 import { ref, computed, inject, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, isRequestCancelled } from '../../api'
-import type { Installment, CreditCard, CreditCardBill } from '../../types'
+import type { Installment, CreditCard, UnpaidPaymentGroup, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse } from '../../types'
 import Card from '../../components/ui/Card.vue'
 import Button from '../../components/ui/Button.vue'
 import DataTable from '../../components/ui/DataTable.vue'
@@ -25,7 +25,7 @@ import { createIdempotencyKeyState } from '../../utils/idempotency'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
 import { useFormDefault } from '../../composables/useFormDefault'
-import { useQuickEntryTarget } from '../../composables/useQuickEntry'
+import { requestCardPayment, useQuickEntryTarget } from '../../composables/useQuickEntry'
 import { createLatestRequestGuard } from '../../utils/latestRequest'
 
 const toast = inject<{ success: (m: string) => void; error: (m: string) => void }>('toast')!
@@ -48,7 +48,7 @@ function getDefaultEndDate(): string {
 }
 
 // 篩選與網址同步；網址鍵沿用 startDate/endDate，送 API 時再轉成 dateStart/dateEnd。
-// view=same-card 表示由未繳帳單進入的同卡查詢，只用來顯示範圍說明。
+// view=same-card 為舊版同卡連結，只代表一般卡片篩選，不宣稱是應繳明細。
 const {
   cardId: filterCardId,
   status: filterStatus,
@@ -98,10 +98,20 @@ const installmentListQuery = useAsyncQuery({
   }, { signal }),
   isEmpty: result => result.items.length === 0,
 })
-const billQuery = useAsyncQuery<CreditCardBill[]>({
-  key: () => ['unpaid-bills', filterCardId.value],
-  query: ({ signal }) => api.creditCardBills.list({ isPaid: false, cardId: filterCardId.value || undefined }, { signal }),
-  isEmpty: result => result.length === 0,
+// 未繳應付款由全部付款時程按卡片與截止年月彙總，排序與總額由後端以完整資料計算。
+const unpaidGroupsQuery = useAsyncQuery<UnpaidPaymentGroupsResponse>({
+  key: () => ['unpaid-groups', filterCardId.value],
+  query: ({ signal }) => api.installments.unpaidGroups({ cardId: filterCardId.value || undefined }, { signal }),
+  isEmpty: result => result.items.length === 0,
+})
+// 群組明細每次開啟都重新取得，反映最新的手動付款、匯款與撤銷。
+const unpaidDetailGroup = ref<UnpaidPaymentGroup | null>(null)
+const unpaidDetailQuery = useAsyncQuery<UnpaidPaymentItemsResponse | null>({
+  key: () => ['unpaid-items', unpaidDetailGroup.value?.cardId ?? null, unpaidDetailGroup.value?.dueMonth ?? null, unpaidDetailGroup.value !== null],
+  query: ({ signal }) => unpaidDetailGroup.value === null
+    ? Promise.resolve(null)
+    : api.installments.unpaidItems({ cardId: unpaidDetailGroup.value.cardId, dueMonth: unpaidDetailGroup.value.dueMonth }, { signal }),
+  isEmpty: result => result === null || result.items.length === 0,
 })
 const scheduleInstallmentId = ref<number | null>(null)
 const scheduleQuery = useAsyncQuery<Installment | null>({
@@ -114,11 +124,10 @@ const scheduleQuery = useAsyncQuery<Installment | null>({
 
 const installments = computed(() => installmentListQuery.data.value?.items ?? [])
 const summary = computed(() => installmentListQuery.data.value?.summary ?? null)
-// 未繳帳單依截止日升冪；總額仍以完整未繳清單加總，不受排序影響。
-const unpaidBills = computed(() => [...(billQuery.data.value ?? [])].sort((a, b) => a.dueDate.localeCompare(b.dueDate)))
+const unpaidGroups = computed(() => unpaidGroupsQuery.data.value?.items ?? [])
 const route = useRoute()
 const router = useRouter()
-// 同卡查詢說明只在由帳單進入且仍指定該卡時顯示；改選其他卡片即不再是「同卡」語意。
+// 舊同卡連結的說明只在仍指定該卡時顯示；改選其他卡片即不再是「同卡」語意。
 const sameCardCard = computed(() => queryView.value === 'same-card' && filterCardId.value !== ''
   ? creditCards.value.find(card => card.id === filterCardId.value) ?? null
   : null)
@@ -127,13 +136,24 @@ watch(filterCardId, cardId => {
   if (String(cardId) !== route.query.cardId) queryView.value = ''
 })
 
-/**
- * 由帳單查看同卡交易：以新的瀏覽紀錄只指定卡片，日期回到頁面預設、清除狀態並回第一頁。
- * 帳單與交易／期款沒有關聯，因此畫面會標示這是同卡交易而非本期帳單明細。
- */
-function openSameCardTransactions(bill: CreditCardBill): void {
-  void router.push({ path: '/installments', query: { cardId: String(bill.cardId), view: 'same-card' } })
+// 群組顯示名稱；未綁卡的分期以「未指定信用卡」表示。
+function groupCardLabel(group: UnpaidPaymentGroup): string {
+  return group.cardId === null ? '未指定信用卡' : `${group.cardBankName} (${group.cardLastFourDigits})`
 }
+
+// 由應繳群組發起網路匯款：導向提款與轉帳頁並預選卡片與截止月份。
+function payUnpaidGroup(group: UnpaidPaymentGroup): void {
+  if (group.cardId === null || group.dueMonth === null) return
+  if (!guardAmountEdit(toast.error)) return
+  void requestCardPayment(router, { cardId: group.cardId, dueMonth: group.dueMonth })
+}
+
+// 由群組明細開啟原分期的付款時程。
+function openScheduleById(installmentId: number): void {
+  scheduleInstallmentId.value = installmentId
+  scheduleOpen.value = true
+}
+
 const scheduleInstallment = computed(() => scheduleQuery.data.value)
 const loading = computed(() => installmentListQuery.status.value === 'loading' || installmentListQuery.status.value === 'refreshing')
 const saving = computed(() => mutation.status.value === 'submitting' || deleteMutation.status.value === 'submitting' || paymentMutation.status.value === 'submitting')
@@ -453,6 +473,8 @@ function openSchedule(item: Installment): void {
 // 以明確目標狀態開啟付款確認視窗，而不是依賴 toggle。
 function confirmMarkPayment(paymentId: number, isPaid: boolean): void {
   if (!guardAmountEdit(toast.error)) return
+  // 匯款已繳的期款須經由刪除匯款還原，不提供手動取消或改實繳日。
+  if (scheduleInstallment.value?.payments.find(payment => payment.id === paymentId)?.linkedWithdrawalId) return
   payingPaymentId.value = paymentId
   markingAsPaid.value = !isPaid
   paidDate.value = timeZone.getToday()
@@ -487,8 +509,8 @@ async function doMarkPayment(): Promise<void> {
         payments: updated.payments,
       }
     }
-    await installmentListQuery.refresh()
-    if (installmentListQuery.status.value === 'stale') {
+    await Promise.all([installmentListQuery.refresh(), unpaidGroupsQuery.refresh()])
+    if (installmentListQuery.status.value === 'stale' || unpaidGroupsQuery.status.value === 'stale') {
        toast.error('付款狀態已更新，但信用卡交易列表重新整理失敗')
     }
   } catch (e) {
@@ -567,80 +589,87 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
       </Card>
     </div>
 
-    <div v-if="billQuery.status.value === 'loading'" class="mb-6">
-      <Card><QueryState :status="billQuery.status.value" /></Card>
-    </div>
-    <div v-else-if="billQuery.status.value === 'error'" class="mb-6">
+    <section aria-labelledby="unpaid-groups-title" class="mb-6">
       <Card>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+          <h2 id="unpaid-groups-title" class="text-sm font-semibold text-text-primary">未繳應付款</h2>
+          <span v-if="unpaidGroupsQuery.data.value" class="text-xs text-text-secondary">{{ unpaidGroupsQuery.data.value.groupCount }} 組</span>
+        </div>
+        <p class="mb-3 text-xs text-text-tertiary">依付款時程按信用卡與截止月份估算，非銀行正式帳單。</p>
         <QueryState
-          :status="billQuery.status.value"
-          :error-message="queryErrorMessage(billQuery.error.value)"
-          :retry="billQuery.retry"
+          v-if="unpaidGroupsQuery.status.value === 'loading' || unpaidGroupsQuery.status.value === 'error'"
+          :status="unpaidGroupsQuery.status.value"
+          :error-message="queryErrorMessage(unpaidGroupsQuery.error.value)"
+          :retry="unpaidGroupsQuery.retry"
         />
-      </Card>
-    </div>
-    <div v-else-if="unpaidBills.length > 0" class="mb-6">
-      <Card>
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="text-sm font-semibold text-text-primary">未繳帳單</h2>
-          <span class="text-xs text-text-secondary">{{ unpaidBills.length }} 筆</span>
-        </div>
-        <table class="w-full text-sm">
-          <thead>
-            <tr class="border-b border-border-default">
-              <th class="text-left py-2 pr-2 text-text-secondary font-medium">信用卡</th>
-              <th class="text-left py-2 pr-2 text-text-secondary font-medium">帳單月份</th>
-              <th class="text-right py-2 pr-2 text-text-secondary font-medium">應繳金額</th>
-              <th class="text-left py-2 pr-2 text-text-secondary font-medium">繳款截止日</th>
-              <th class="text-left py-2 pr-2 text-text-secondary font-medium">狀態</th>
-              <th class="py-2 text-text-secondary font-medium"><span class="sr-only">操作</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="bill in unpaidBills" :key="bill.id" class="border-b border-border-default last:border-b-0">
-              <td class="py-2 pr-2 text-text-primary">{{ bill.card?.bankName }} ({{ bill.card?.lastFourDigits }})</td>
-              <td class="py-2 pr-2 text-text-primary">{{ bill.period }}</td>
-              <td class="py-2 pr-2 text-right text-text-primary font-medium">{{ formatMoney(bill.totalAmount) }}</td>
-              <td class="py-2 pr-2" :class="isDateOnlyBefore(bill.dueDate, timeZone.getToday()) ? 'text-color-expense-text font-medium' : 'text-text-primary'">
-                {{ formatDate(bill.dueDate) }}
-              </td>
-              <td
-                class="py-2 pr-2 text-xs font-medium"
-                :class="{
-                  'text-color-expense-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'overdue',
-                  'text-color-warning-text': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'soon',
-                  'text-text-secondary': describeDueDate(bill.dueDate, timeZone.getToday()).tone === 'normal',
-                }"
-              >
-                {{ describeDueDate(bill.dueDate, timeZone.getToday()).text }}
-              </td>
-              <td class="py-1 text-right">
-                <button
-                  type="button"
-                  :aria-label="`查看 ${bill.card?.bankName} (${bill.card?.lastFourDigits}) 的同卡交易`"
-                  class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                  @click="openSameCardTransactions(bill)"
-                >查看同卡交易</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <div class="flex justify-end pt-2 mt-2 border-t border-border-default">
-          <span class="text-sm text-text-secondary">
-            未繳總額 <strong class="text-text-primary">{{ formatMoney(unpaidBills.reduce((sum, b) => sum + b.totalAmount, 0)) }}</strong>
-          </span>
-        </div>
-      </Card>
-    </div>
-
-    <div v-else class="mb-6">
-      <Card>
-        <div class="flex items-center gap-2 text-sm text-color-income-text">
+        <div v-else-if="unpaidGroups.length === 0" class="flex items-center gap-2 text-sm text-color-income-text">
           <Icon name="check-circle" :size="18" />
-          <span>目前無未繳帳單</span>
+          <span>目前無未繳應付款</span>
         </div>
+        <template v-else>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <caption class="sr-only">未繳應付款</caption>
+              <thead>
+                <tr class="border-b border-border-default">
+                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">信用卡</th>
+                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">截止月份</th>
+                  <th scope="col" class="text-right py-2 pr-2 text-text-secondary font-medium">筆數</th>
+                  <th scope="col" class="text-right py-2 pr-2 text-text-secondary font-medium">應繳金額</th>
+                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">最早截止日</th>
+                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">狀態</th>
+                  <th scope="col" class="py-2 text-text-secondary font-medium"><span class="sr-only">操作</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="group in unpaidGroups" :key="`${group.cardId}-${group.dueMonth}`" class="border-b border-border-default last:border-b-0">
+                  <td class="py-2 pr-2 text-text-primary">{{ groupCardLabel(group) }}</td>
+                  <td class="py-2 pr-2 text-text-primary">{{ group.dueMonth ?? '未定期限' }}</td>
+                  <td class="py-2 pr-2 text-right text-text-primary">{{ group.count }}</td>
+                  <td class="py-2 pr-2 text-right text-text-primary font-medium">{{ formatMoney(group.amount) }}</td>
+                  <td
+                    class="py-2 pr-2"
+                    :class="group.earliestDueDate && isDateOnlyBefore(group.earliestDueDate, timeZone.getToday()) ? 'text-color-expense-text font-medium' : 'text-text-primary'"
+                  >
+                    {{ formatDate(group.earliestDueDate) }}
+                  </td>
+                  <td
+                    class="py-2 pr-2 text-xs font-medium"
+                    :class="group.earliestDueDate ? {
+                      'text-color-expense-text': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'overdue',
+                      'text-color-warning-text': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'soon',
+                      'text-text-secondary': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'normal',
+                    } : 'text-text-secondary'"
+                  >
+                    {{ group.earliestDueDate ? describeDueDate(group.earliestDueDate, timeZone.getToday()).text : '未定期限' }}
+                  </td>
+                  <td class="py-1 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      :aria-label="`查看 ${groupCardLabel(group)} ${group.dueMonth ?? '未定期限'} 的應繳明細`"
+                      class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      @click="unpaidDetailGroup = group"
+                    >查看明細</button>
+                    <button
+                      v-if="group.cardId !== null && group.dueMonth !== null"
+                      type="button"
+                      :aria-label="`繳納 ${groupCardLabel(group)} ${group.dueMonth} 卡費`"
+                      class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                      @click="payUnpaidGroup(group)"
+                    >繳款</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="flex justify-end pt-2 mt-2 border-t border-border-default">
+            <span class="text-sm text-text-secondary">
+              未繳總額 <strong class="text-text-primary">{{ formatMoney(unpaidGroupsQuery.data.value?.totalAmount ?? 0) }}</strong>
+            </span>
+          </div>
+        </template>
       </Card>
-    </div>
+    </section>
 
     <div v-if="creditCardLoading || creditCardError" class="mb-6">
       <Card>
@@ -656,8 +685,8 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
 
     <Card>
       <div v-if="sameCardCard" role="status" class="mb-4 rounded-lg border border-color-info-text/40 bg-color-info-bg px-3 py-2 text-sm text-color-info-text">
-        <p class="font-medium">同卡交易，非本期帳單明細</p>
-        <p class="mt-1 text-xs">顯示 {{ sameCardCard.bankName }} ({{ sameCardCard.lastFourDigits }}) 於 {{ startDate }} ~ {{ endDate }} 刷卡的交易，可調整下方期間；帳單與交易或期款之間沒有對應關係。</p>
+        <p class="font-medium">同卡交易查詢，非應繳明細</p>
+        <p class="mt-1 text-xs">顯示 {{ sameCardCard.bankName }} ({{ sameCardCard.lastFourDigits }}) 於 {{ startDate }} ~ {{ endDate }} 刷卡的交易，可調整下方期間；各期應繳請由上方「未繳應付款」查看明細。</p>
       </div>
       <div class="flex flex-wrap items-center gap-3 mb-4">
         <DateRangeFilter
@@ -895,12 +924,18 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
                      ? 'bg-color-income-bg text-color-income-text'
                      : 'bg-bg-raised text-text-secondary'"
                 >
-                  {{ p.isPaid ? '已繳' : '未繳' }}
+                  {{ p.linkedWithdrawalId ? '匯款已繳' : p.isPaid ? '已繳' : '未繳' }}
                 </span>
               </td>
               <td class="py-2 px-2 text-center">
+                <RouterLink
+                  v-if="p.linkedWithdrawalId"
+                  :to="{ path: '/withdrawals', query: { kind: 'CardTransfer', cardId: scheduleInstallment.cardId ?? undefined, startDate: p.paidDate ?? undefined, endDate: p.paidDate ?? undefined } }"
+                  class="inline-flex min-h-11 items-center px-2 text-xs font-medium text-accent-primary hover:underline"
+                  @click="scheduleOpen = false"
+                >查看匯款紀錄</RouterLink>
                 <button
-                  v-if="!p.isPaid"
+                  v-else-if="!p.isPaid"
                   class="px-2 py-1 rounded text-xs font-medium bg-color-income-bg text-color-income-text hover:bg-bg-raised cursor-pointer transition-colors"
                   @click="confirmMarkPayment(p.id, false)"
                 >
@@ -930,6 +965,68 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
       @confirm="doDelete"
     />
 
+    <Modal
+      :open="unpaidDetailGroup !== null"
+      :title="unpaidDetailGroup ? `${groupCardLabel(unpaidDetailGroup)} · ${unpaidDetailGroup.dueMonth ?? '未定期限'} 應繳明細` : '應繳明細'"
+      size="lg"
+      @update:open="!$event && (unpaidDetailGroup = null)"
+    >
+      <QueryState
+        :status="unpaidDetailQuery.status.value"
+        :error-message="queryErrorMessage(unpaidDetailQuery.error.value)"
+        :retry="unpaidDetailQuery.retry"
+        empty-message="此群組已沒有未繳期款"
+      >
+        <div v-if="unpaidDetailQuery.data.value" class="space-y-3">
+          <p v-if="unpaidDetailGroup?.dueMonth === null" class="text-xs text-text-tertiary">
+            這些期款沒有截止日，無法歸入月份繳款；請查看原時程確認。
+          </p>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <caption class="sr-only">應繳期款明細</caption>
+              <thead>
+                <tr class="border-b border-border-default">
+                  <th scope="col" class="text-left py-2 px-2 text-text-secondary font-medium">項目</th>
+                  <th scope="col" class="text-left py-2 px-2 text-text-secondary font-medium">期別</th>
+                  <th scope="col" class="text-left py-2 px-2 text-text-secondary font-medium">刷卡日</th>
+                  <th scope="col" class="text-left py-2 px-2 text-text-secondary font-medium">截止日</th>
+                  <th scope="col" class="text-right py-2 px-2 text-text-secondary font-medium">金額</th>
+                  <th scope="col" class="py-2 px-2"><span class="sr-only">操作</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in unpaidDetailQuery.data.value.items" :key="item.paymentId" class="border-b border-border-default">
+                  <td class="py-2 px-2 text-text-primary wrap-anywhere">{{ item.description || '未命名項目' }}</td>
+                  <td class="py-2 px-2 text-text-primary">第 {{ item.period }}/{{ item.periods }} 期</td>
+                  <td class="py-2 px-2 text-text-primary">{{ formatDate(item.purchaseDate) }}</td>
+                  <td class="py-2 px-2 text-text-primary">{{ formatDate(item.dueDate) }}</td>
+                  <td class="py-2 px-2 text-right text-text-primary font-medium">{{ formatMoney(item.amount) }}</td>
+                  <td class="py-1 px-2 text-right">
+                    <button
+                      type="button"
+                      class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer"
+                      :aria-label="`查看 ${item.description || '未命名項目'} 的付款時程`"
+                      @click="unpaidDetailGroup = null; openScheduleById(item.installmentId)"
+                    >查看時程</button>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="flex items-center justify-between border-t border-border-default pt-2">
+            <span class="text-sm text-text-secondary">
+              共 {{ unpaidDetailQuery.data.value.count }} 筆 · 合計 <strong class="text-text-primary">{{ formatMoney(unpaidDetailQuery.data.value.totalAmount) }}</strong>
+            </span>
+            <Button
+              v-if="unpaidDetailGroup && unpaidDetailGroup.cardId !== null && unpaidDetailGroup.dueMonth !== null"
+              type="button"
+              @click="payUnpaidGroup(unpaidDetailGroup)"
+            >繳款</Button>
+          </div>
+        </div>
+      </QueryState>
+    </Modal>
+
     <Modal :open="paymentConfirmOpen" :title="markingAsPaid ? '標記已繳款' : '取消已繳款'" size="sm" @update:open="paymentConfirmOpen = $event">
       <p class="text-sm text-text-secondary mb-3">{{ markingAsPaid ? '確定要將此期標記為已繳款？' : '確定要取消此期的已繳款標記？' }}</p>
       <dl v-if="scheduleInstallment && payingPayment" data-testid="payment-confirm-details" class="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-lg bg-bg-raised px-3 py-2 text-sm">
@@ -944,7 +1041,7 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
         <dt class="text-text-secondary">變更為</dt>
         <dd class="font-medium" :class="markingAsPaid ? 'text-color-income-text' : 'text-text-primary'">{{ markingAsPaid ? '已繳' : '未繳' }}</dd>
       </dl>
-      <p class="mb-4 text-xs text-text-tertiary">只變更這一期，不會連動整張帳單。</p>
+      <p class="mb-4 text-xs text-text-tertiary">只變更這一期，不會扣除銀行餘額；未繳應付款會同步更新。</p>
       <div v-if="markingAsPaid" class="mb-6">
         <label for="payment-paid-date" class="block text-sm font-medium text-text-primary mb-1">實際繳款日</label>
         <input

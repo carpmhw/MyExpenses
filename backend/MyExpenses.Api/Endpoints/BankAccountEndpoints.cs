@@ -58,6 +58,17 @@ public static class BankAccountEndpoints
                 return Results.NotFound();
             if (!TryValidateAccount(input, out var error))
                 return Results.BadRequest(new { error });
+            // 表單帶回載入時的 UpdatedAt；提款或其他操作已更新帳戶時拒絕，避免舊表單覆寫後來的扣款。
+            if (input.UpdatedAt != default && input.UpdatedAt.ToUniversalTime() != account.UpdatedAt)
+            {
+                return Results.Conflict(new
+                {
+                    error = "帳戶已被其他操作更新，請重新載入後再編輯",
+                    code = "stale_account",
+                    balance = account.Balance,
+                    updatedAt = account.UpdatedAt,
+                });
+            }
 
             account.BankName = input.BankName;
             account.AccountNumber = input.AccountNumber;
