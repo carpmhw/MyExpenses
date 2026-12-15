@@ -28,7 +28,8 @@ function group(cardId: number, earliestDueDate: string | null, amount: number): 
 
 /** 包成後端已依最早截止日排序、未定期限排最後的完整彙總回應。 */
 function groups(...items: UnpaidPaymentGroup[]): UnpaidPaymentGroupsResponse {
-  return { items, groupCount: items.length, paymentCount: items.length, totalAmount: items.reduce((sum, item) => sum + item.amount, 0) }
+  const totalAmount = items.reduce((sum, item) => sum + item.amount, 0)
+  return { items, groupCount: items.length, paymentCount: items.length, totalAmount, recentThrough: '2099-12-31', recentAmount: items.filter(item => item.earliestDueDate !== null).reduce((sum, item) => sum + item.amount, 0) }
 }
 
 const noGroups = groups()

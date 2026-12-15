@@ -63,7 +63,7 @@ def _default_api_response(route: Route) -> None:
         route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 999})
         return
     if path.endswith("/installments/unpaid-groups"):
-        route_json(route, {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0})
+        route_json(route, {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0, "recentThrough": "2027-01-31", "recentAmount": 0})
         return
     if path.endswith("/installments/unpaid-items"):
         route_json(route, {"cardId": None, "dueMonth": None, "items": [], "count": 0, "totalAmount": 0})
@@ -159,7 +159,7 @@ def _default_api_response(route: Route) -> None:
     route_json(route, {})
 
 
-EMPTY_UNPAID_GROUPS = {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0}
+EMPTY_UNPAID_GROUPS = {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0, "recentThrough": "2027-01-31", "recentAmount": 0}
 
 
 # 讓攔截整個 /api/installments** 的案例仍以空的未繳群組回應彙總查詢；需在該案例的 route 之後註冊才會優先。

@@ -32,7 +32,7 @@ function groupsResponse(): UnpaidPaymentGroupsResponse {
     group(5, '2026-03-03', 400),
     group(6, null, 50),
   ]
-  return { items, groupCount: items.length, paymentCount: 6, totalAmount: 1050 }
+  return { items, groupCount: items.length, paymentCount: 6, totalAmount: 1050, recentThrough: '2026-03-31', recentAmount: 1000 }
 }
 
 const installment: Installment = {
@@ -127,6 +127,8 @@ describe('unpaid payment groups and same-card query', () => {
   it('lists card-month groups by earliest due date with boundary status, an undated group last and the complete total', async () => {
     mockPage()
     const { wrapper } = await mountAt('/installments')
+    expect(groupRows(wrapper)).toHaveLength(4)
+    await wrapper.get('button[aria-controls="unpaid-groups-region"]').trigger('click')
 
     const rows = groupRows(wrapper)
     expect(rows).toHaveLength(5)
@@ -158,7 +160,7 @@ describe('unpaid payment groups and same-card query', () => {
     const unpaidGroups = vi.mocked(api.installments.unpaidGroups)
       .mockReset()
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
+      .mockResolvedValueOnce({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
     const { wrapper } = await mountAt('/installments')
     const section = () => wrapper.get('section[aria-labelledby="unpaid-groups-title"]')
 
@@ -266,6 +268,203 @@ describe('unpaid payment groups and same-card query', () => {
     const link = [...document.body.querySelectorAll('a')].find(anchor => anchor.textContent?.includes('查看匯款紀錄'))!
     expect(link.getAttribute('href')).toContain('/withdrawals?kind=CardTransfer&cardId=5')
     expect(markPayment).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+})
+
+/** 規格範例：業務日 2026/12/15，2027 年 1 至 6 月各一組，近期只含 1 月。 */
+function crossYearResponse(overrides: Partial<UnpaidPaymentGroupsResponse> = {}): UnpaidPaymentGroupsResponse {
+  const items = [
+    group(5, '2027-01-09', 7601),
+    group(5, '2027-02-09', 6263),
+    group(5, '2027-03-09', 6263),
+    group(5, '2027-04-09', 6263),
+    group(5, '2027-05-09', 6263),
+    group(5, '2027-06-09', 6264),
+  ]
+  return { items, groupCount: 6, paymentCount: 6, totalAmount: 38917, recentThrough: '2027-01-31', recentAmount: 7601, ...overrides }
+}
+
+/** 取得未繳區塊的展開／收合按鈕；不存在時回傳 undefined。 */
+function toggleButton(wrapper: Awaited<ReturnType<typeof mountAt>>['wrapper']) {
+  return wrapper.get('section[aria-labelledby="unpaid-groups-title"]').findAll('button[aria-controls]').at(0)
+}
+
+describe('recent-first unpaid groups', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-15T04:00:00Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    document.body.innerHTML = ''
+  })
+
+  it('shows only recent groups with both totals, then expands the other five and collapses back without changing amounts', async () => {
+    mockPage()
+    vi.mocked(api.installments.unpaidGroups).mockResolvedValue(crossYearResponse())
+    const { wrapper } = await mountAt('/installments')
+    const section = () => wrapper.get('section[aria-labelledby="unpaid-groups-title"]')
+
+    expect(groupRows(wrapper)).toHaveLength(1)
+    expect(groupRows(wrapper)[0]).toContain('2027-01')
+    expect(section().text()).toContain('6 組')
+    expect(section().text()).toContain('近期應繳（截至 2027/01/31） NT$ 7,601')
+    expect(section().text()).toContain('未繳總額 NT$ 38,917')
+    const toggle = toggleButton(wrapper)!
+    expect(toggle.text()).toBe('展開其餘 5 組')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(document.getElementById(toggle.attributes('aria-controls')!)).not.toBeNull()
+
+    await toggle.trigger('click')
+    expect(groupRows(wrapper)).toHaveLength(6)
+    expect(groupRows(wrapper)[5]).toContain('2027-06')
+    expect(toggleButton(wrapper)!.attributes('aria-expanded')).toBe('true')
+    expect(toggleButton(wrapper)!.text()).toBe('收合為近期')
+    expect(section().text()).toContain('近期應繳（截至 2027/01/31） NT$ 7,601')
+    expect(section().text()).toContain('未繳總額 NT$ 38,917')
+    expect(wrapper.find('button[aria-label="繳納 測試銀行 (5555) 2027-06 卡費"]').exists()).toBe(true)
+
+    await toggleButton(wrapper)!.trigger('click')
+    expect(groupRows(wrapper)).toHaveLength(1)
+    expect(toggleButton(wrapper)!.attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('returns to recent mode when another card is chosen', async () => {
+    mockPage()
+    vi.mocked(api.installments.unpaidGroups).mockResolvedValue(crossYearResponse())
+    const { wrapper } = await mountAt('/installments')
+    await toggleButton(wrapper)!.trigger('click')
+    expect(groupRows(wrapper)).toHaveLength(6)
+
+    await wrapper.findAll('select').find(select => select.find('option[value="5"]').exists())!.setValue('5')
+    await flush()
+
+    expect(groupRows(wrapper)).toHaveLength(1)
+    expect(toggleButton(wrapper)!.attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('states there is nothing due soon when only future groups remain, and keeps the expand control usable', async () => {
+    mockPage()
+    vi.mocked(api.installments.unpaidGroups).mockResolvedValue({
+      items: [group(5, '2027-03-09', 6263), group(6, '2027-04-09', 6263)],
+      groupCount: 2,
+      paymentCount: 2,
+      totalAmount: 12526,
+      recentThrough: '2027-01-31',
+      recentAmount: 0,
+    })
+    const { wrapper } = await mountAt('/installments')
+    const section = () => wrapper.get('section[aria-labelledby="unpaid-groups-title"]')
+
+    expect(groupRows(wrapper)).toHaveLength(0)
+    expect(section().text()).toContain('近期無應繳款項')
+    expect(section().text()).not.toContain('目前無未繳應付款')
+    expect(section().text()).toContain('近期應繳（截至 2027/01/31） NT$ 0')
+    expect(section().text()).toContain('未繳總額 NT$ 12,526')
+    await toggleButton(wrapper)!.trigger('click')
+    expect(groupRows(wrapper)).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('omits the expand control when every group is already recent', async () => {
+    mockPage()
+    vi.mocked(api.installments.unpaidGroups).mockResolvedValue({
+      items: [group(5, '2026-11-09', 100), group(6, '2027-01-31', 200)],
+      groupCount: 2,
+      paymentCount: 2,
+      totalAmount: 300,
+      recentThrough: '2027-01-31',
+      recentAmount: 300,
+    })
+    const { wrapper } = await mountAt('/installments')
+
+    expect(groupRows(wrapper)).toHaveLength(2)
+    expect(toggleButton(wrapper)).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('lists undated groups only after expanding, at the end, and keeps their schedule entry', async () => {
+    mockPage()
+    vi.mocked(api.installments.unpaidGroups).mockResolvedValue({
+      items: [group(5, '2027-01-09', 7601), group(6, null, 50)],
+      groupCount: 2,
+      paymentCount: 2,
+      totalAmount: 7651,
+      recentThrough: '2027-01-31',
+      recentAmount: 7601,
+    })
+    const { wrapper } = await mountAt('/installments')
+
+    expect(groupRows(wrapper)).toHaveLength(1)
+    expect(toggleButton(wrapper)!.text()).toBe('展開其餘 1 組')
+    await toggleButton(wrapper)!.trigger('click')
+    const rows = groupRows(wrapper)
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toContain('未定期限')
+    expect(wrapper.find('button[aria-label="查看 另一銀行 (6666) 未定期限 的應繳明細"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('shows neither totals nor the expand control while the query has failed', async () => {
+    mockPage()
+    vi.mocked(api.installments.unpaidGroups).mockReset().mockRejectedValue(new Error('offline'))
+    const { wrapper } = await mountAt('/installments')
+    const section = wrapper.get('section[aria-labelledby="unpaid-groups-title"]')
+
+    expect(section.text()).not.toContain('近期應繳')
+    expect(section.text()).not.toContain('目前無未繳應付款')
+    expect(toggleButton(wrapper)).toBeUndefined()
+    expect(section.findAll('button').some(button => button.text() === '重試')).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('falls back to the complete list and marks the recent amount unavailable for an older response', async () => {
+    mockPage()
+    const { recentThrough: _recentThrough, recentAmount: _recentAmount, ...legacy } = crossYearResponse()
+    vi.mocked(api.installments.unpaidGroups).mockResolvedValue(legacy)
+    const { wrapper } = await mountAt('/installments')
+    const section = wrapper.get('section[aria-labelledby="unpaid-groups-title"]')
+
+    expect(groupRows(wrapper)).toHaveLength(6)
+    expect(section.text()).toContain('近期應繳 暫不可用')
+    expect(section.text()).toContain('未繳總額 NT$ 38,917')
+    expect(toggleButton(wrapper)).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('refreshes grouping, amounts and the hidden count after marking a payment, keeping the expanded state', async () => {
+    const { unpaidGroups } = mockPage()
+    unpaidGroups.mockReset()
+      .mockResolvedValueOnce(crossYearResponse())
+      .mockResolvedValue(crossYearResponse({
+        items: crossYearResponse().items.slice(1),
+        groupCount: 5,
+        paymentCount: 5,
+        totalAmount: 31316,
+        recentAmount: 0,
+      }))
+    const { wrapper } = await mountAt('/installments')
+    await toggleButton(wrapper)!.trigger('click')
+    await wrapper.get('button[aria-label="檢視 耳機 的付款時程"]').trigger('click')
+    await flush()
+
+    bodyButton('標記已繳').click()
+    await flush()
+    bodyButton('確認').click()
+    await flush()
+
+    const section = wrapper.get('section[aria-labelledby="unpaid-groups-title"]')
+    expect(groupRows(wrapper)).toHaveLength(5)
+    expect(section.text()).toContain('近期應繳（截至 2027/01/31） NT$ 0')
+    expect(section.text()).toContain('未繳總額 NT$ 31,316')
+    expect(toggleButton(wrapper)!.attributes('aria-expanded')).toBe('true')
+    await toggleButton(wrapper)!.trigger('click')
+    expect(section.text()).toContain('近期無應繳款項')
+    expect(toggleButton(wrapper)!.text()).toBe('展開其餘 5 組')
     wrapper.unmount()
   })
 })

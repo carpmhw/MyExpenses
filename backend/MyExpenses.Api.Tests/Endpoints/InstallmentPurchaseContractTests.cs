@@ -449,6 +449,96 @@ public class InstallmentPurchaseContractTests
         Assert.Equal((int)InstallmentStatus.PaidOff, paidBody.RootElement.GetProperty("status").GetInt32());
     }
 
+    /// <summary>驗證 23 日結帳、9 日繳款的卡片，一次付清與六期都保存結帳次月起的截止日，金額與尾差不變。</summary>
+    [Fact]
+    public async Task PostInstallments_CrossMonthCardStoresDueDatesAfterStatementMonth()
+    {
+        await using var app = await CreateAppAsync();
+        var cardId = await app.AddCardAsync(23, 9);
+        var client = app.App.GetTestClient();
+
+        client.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        var single = await client.PostAsJsonAsync("/api/installments", new
+        {
+            cardId,
+            totalAmount = 7601m,
+            periods = 1,
+            purchaseDate = "2026-12-24",
+            description = "結帳日後一次付清",
+        });
+        client.DefaultRequestHeaders.Remove("Idempotency-Key");
+        client.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        var composite = await client.PostAsJsonAsync("/api/installment-purchases", new
+        {
+            transaction = new
+            {
+                type = TransactionType.Expense,
+                amount = 37579m,
+                date = "2026-12-08",
+                description = "六期分期",
+                categoryId = app.CategoryId,
+                paymentMethodId = app.PaymentMethodId,
+            },
+            installment = new { cardId, periods = 6 },
+        });
+
+        Assert.Equal(HttpStatusCode.Created, single.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, composite.StatusCode);
+        using (var body = JsonDocument.Parse(await single.Content.ReadAsStringAsync()))
+        {
+            var payment = Assert.Single(body.RootElement.GetProperty("payments").EnumerateArray());
+            Assert.Equal("2027-02-09", payment.GetProperty("dueDate").GetString());
+            Assert.Equal(7601m, payment.GetProperty("amount").GetDecimal());
+        }
+        using (var body = JsonDocument.Parse(await composite.Content.ReadAsStringAsync()))
+        {
+            var payments = body.RootElement.GetProperty("installment").GetProperty("payments").EnumerateArray().ToArray();
+            Assert.Equal(
+                new[] { "2027-01-09", "2027-02-09", "2027-03-09", "2027-04-09", "2027-05-09", "2027-06-09" },
+                payments.Select(payment => payment.GetProperty("dueDate").GetString()));
+            Assert.Equal(
+                new[] { 6263m, 6263m, 6263m, 6263m, 6263m, 6264m },
+                payments.Select(payment => payment.GetProperty("amount").GetDecimal()));
+        }
+    }
+
+    /// <summary>驗證未繳分期改用跨月卡重建時，依新刷卡日與卡片週期保存正確截止日。</summary>
+    [Fact]
+    public async Task PutInstallment_RebuildWithCrossMonthCardStoresCorrectDueDates()
+    {
+        await using var app = await CreateAppAsync();
+        var cardId = await app.AddCardAsync(23, 9);
+        var client = app.App.GetTestClient();
+        client.DefaultRequestHeaders.Add("Idempotency-Key", Guid.NewGuid().ToString());
+        var createResponse = await client.PostAsJsonAsync("/api/installments", new
+        {
+            cardId = app.CardId,
+            totalAmount = 100m,
+            periods = 3,
+            purchaseDate = "2026-06-20",
+            description = "改卡重建",
+        });
+        using var createdBody = JsonDocument.Parse(await createResponse.Content.ReadAsStringAsync());
+        var installmentId = createdBody.RootElement.GetProperty("id").GetInt32();
+
+        var response = await client.PutAsJsonAsync($"/api/installments/{installmentId}", new
+        {
+            cardId,
+            totalAmount = 100m,
+            periods = 3,
+            purchaseDate = "2026-12-23",
+            description = "改卡重建",
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var payments = body.RootElement.GetProperty("payments").EnumerateArray().ToArray();
+        Assert.Equal(
+            new[] { "2027-01-09", "2027-02-09", "2027-03-09" },
+            payments.Select(payment => payment.GetProperty("dueDate").GetString()));
+        Assert.Equal(new[] { 33m, 33m, 34m }, payments.Select(payment => payment.GetProperty("amount").GetDecimal()));
+    }
+
     /// <summary>Verifies schedule updates preserve the original aggregate when validation fails.</summary>
     [Fact]
     public async Task PutInstallment_RejectsMissingCardWithoutChangingSchedule()
@@ -955,6 +1045,23 @@ public class InstallmentPurchaseContractTests
         int PaymentMethodId,
         int CardId) : IAsyncDisposable
     {
+        /// <summary>新增指定結帳日與繳款日的信用卡，供截止日規則測試使用。</summary>
+        public async Task<int> AddCardAsync(int statementDay, int dueDay)
+        {
+            await using var scope = App.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var card = new CreditCard
+            {
+                BankName = "跨月銀行",
+                LastFourDigits = "5678",
+                StatementDay = statementDay,
+                DueDay = dueDay,
+            };
+            db.CreditCards.Add(card);
+            await db.SaveChangesAsync();
+            return card.Id;
+        }
+
         /// <summary>Counts persisted transactions for atomicity assertions.</summary>
         public async Task<int> CountTransactionsAsync()
         {

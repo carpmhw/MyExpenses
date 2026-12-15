@@ -57,7 +57,8 @@ class FakeLedger:
         if path == "/api/installments/unpaid-groups":
             unpaid = self.unpaid()
             groups = [] if not unpaid else [{"cardId": 5, "cardBankName": "卡銀行", "cardLastFourDigits": "5555", "dueMonth": "2026-12", "earliestDueDate": "2026-12-20", "count": len(unpaid), "amount": sum(item["amount"] for item in unpaid)}]
-            route_json(route, {"items": groups, "groupCount": len(groups), "paymentCount": len(unpaid), "totalAmount": sum(item["amount"] for item in unpaid)})
+            total = sum(item["amount"] for item in unpaid)
+            route_json(route, {"items": groups, "groupCount": len(groups), "paymentCount": len(unpaid), "totalAmount": total, "recentThrough": "2027-01-31", "recentAmount": total})
         elif path == "/api/installments/unpaid-items":
             assert parse_qs(url.query) == {"cardId": ["5"], "dueMonth": ["2026-12"]}
             items = [{"paymentId": p["id"], "installmentId": p["installmentId"], "period": p["period"], "periods": p["periods"], "amount": p["amount"], "dueDate": p["dueDate"], "description": p["description"], "purchaseDate": "2026-11-25", "transactionId": None, "cardId": 5} for p in self.unpaid()]

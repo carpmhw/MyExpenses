@@ -18,7 +18,7 @@ function mockPageData(historyId = 1): void {
   vi.spyOn(api.creditCards, 'list').mockImplementation(async () => ({ items: [...cards], total: 2, page: 1, pageSize: 100 }))
   vi.spyOn(api.withdrawals, 'list').mockResolvedValue({ items: [{ ...withdrawal, bankAccountId: historyId, bankAccount: { ...accounts[0]!, id: historyId } }], total: 1, page: 1, pageSize: 15, summary: { count: 1, totalAmount: 100, averageAmount: 100, maxAmount: 100, baseCurrency: 'TWD', exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true, totalAmountInBaseCurrency: 100 } })
   vi.spyOn(api.installments, 'list').mockResolvedValue({ items: [{ ...installment, cardId: historyId, card: { ...cards[0]!, id: historyId } }], total: 1, page: 1, pageSize: 15, summary: { totalCount: 1, activeCount: 1, dueAmount: 100, duePaymentCount: 1 } })
-  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
+  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
 }
 
 // 取得目前 modal，避免跨次開啟沿用已卸載的 DOM。

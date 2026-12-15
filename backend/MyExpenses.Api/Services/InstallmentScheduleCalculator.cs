@@ -17,14 +17,20 @@ public static class InstallmentScheduleCalculator
         return amounts;
     }
 
-    /// <summary>Calculates an installment payment due date from the purchase date and credit card billing cycle.</summary>
+    /// <summary>
+    /// 依刷卡日與卡片週期計算指定期序的預計繳款截止日。
+    /// 先決定結帳月（刷卡日晚於結帳日才進入次月），再決定繳款月（繳款日早於結帳日才順延一月），
+    /// 最後才按期序加月並把日數限制在該月天數內，避免從短月月底逐月累加造成偏移。
+    /// 前端 calculatePreviewDueDate 必須維持相同規則。
+    /// </summary>
     public static DateOnly CalculateDueDate(DateOnly purchaseDate, int statementDay, int dueDay, int periodIndex)
     {
-        var offset = purchaseDate.Day > statementDay ? 1 : 0;
-        var targetMonth = purchaseDate.Month + offset + periodIndex - 1;
+        var statementOffset = purchaseDate.Day > statementDay ? 1 : 0;
+        var dueOffset = dueDay < statementDay ? 1 : 0;
+        var monthIndex = purchaseDate.Year * 12 + purchaseDate.Month - 1 + statementOffset + dueOffset + periodIndex - 1;
 
-        var year = purchaseDate.Year + (targetMonth - 1) / 12;
-        var month = ((targetMonth - 1) % 12) + 1;
+        var year = monthIndex / 12;
+        var month = monthIndex % 12 + 1;
         var day = Math.Min(dueDay, DateTime.DaysInMonth(year, month));
 
         return new DateOnly(year, month, day);
