@@ -38,8 +38,12 @@ public static class InstallmentEndpoints
 
         var group = app.MapGroup("/api/installments");
 
-        group.MapGet("/unpaid-groups", async (int? cardId, AppDbContext db, CancellationToken cancellationToken) =>
-            Results.Ok(await GetUnpaidGroupsAsync(cardId, db, cancellationToken)))
+        group.MapGet("/unpaid-groups", async (
+            int? cardId,
+            AppDbContext db,
+            TimeZoneService timeZoneService,
+            CancellationToken cancellationToken) =>
+            Results.Ok(await GetUnpaidGroupsAsync(cardId, db, timeZoneService, cancellationToken)))
             .RequireApiTokenScope(ApiTokenScopes.TransactionsRead);
 
         group.MapGet("/unpaid-items", async (
@@ -291,12 +295,17 @@ public static class InstallmentEndpoints
     /// <summary>
     /// 以全部未繳期款按卡片及截止年月彙總；未定截止日者另成一組且排在最後，
     /// 依最早截止日、卡片與月份穩定排序，不受刷卡日或任何列表分頁影響。
+    /// 另以系統時區業務日回傳近期區間（截至下月末，無下限以涵蓋逾期）與其 decimal 合計，
+    /// 讓前端不必自行推算月份或以浮點數加總；未定期限只計入未繳總額。
     /// </summary>
     public static async Task<UnpaidPaymentGroupsResponse> GetUnpaidGroupsAsync(
         int? cardId,
         AppDbContext db,
+        TimeZoneService timeZoneService,
         CancellationToken cancellationToken = default)
     {
+        var today = timeZoneService.GetLocalDate();
+        var recentThrough = new DateOnly(today.Year, today.Month, 1).AddMonths(2).AddDays(-1);
         var query = db.InstallmentPayments.AsNoTracking().Where(payment => !payment.IsPaid);
         if (cardId.HasValue)
             query = query.Where(payment => payment.Installment.CardId == cardId.Value);
@@ -331,7 +340,9 @@ public static class InstallmentEndpoints
             groups,
             groups.Count,
             rows.Count,
-            rows.Sum(row => row.Amount));
+            rows.Sum(row => row.Amount),
+            recentThrough,
+            rows.Where(row => row.DueDate <= recentThrough).Sum(row => row.Amount));
     }
 
     /// <summary>

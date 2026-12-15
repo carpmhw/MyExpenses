@@ -21,13 +21,15 @@ MyExpenses 集中管理日常收支、信用卡交易、多幣別帳戶、股票
 
 - **收支與帳戶**：管理收入、支出、分類、付款方式，以及 TWD、USD、JPY、CNY、HKD 帳戶與 TWD 換算。
 - **提款與轉帳**：ATM 提款與網路匯款繳卡費會依帳戶原幣同步扣款；匯款依實付扣款、按勾選期款全額結清並保存正負差額，刪除時一併還原。升級前既有提款標為未同步歷史紀錄，不追溯扣款。
-- **信用卡交易**：建立一次付清或分期消費，追蹤每期應繳與付款狀態；未繳應付款由付款時程按卡片與截止月份彙總（系統估算，非銀行正式帳單）。
+- **信用卡交易**：建立一次付清或分期消費，追蹤每期應繳與付款狀態；未繳應付款由付款時程按卡片與截止月份彙總（系統估算，非銀行正式帳單），預設列出逾期、本月及下月群組，並列近期應繳與未繳總額，其餘月份可展開查看。
 - **財務快照**：保存資產負債、換算匯率與歷史明細，並比較不同時間點的淨資產。
 - **股票投資台帳**：記錄期初部位、買賣、費稅、現金股利與股票股利，支援台灣上市／上櫃行情。
 - **分析報表**：檢視收支、分類、淨資產、信用卡應繳預測、持股結構、市場風險、TWR 與 XIRR。
 - **自動化排程**：執行財務快照、即時股價更新與歷史行情同步，並保留執行狀態。
 - **月結與年度總結**：月底自動產生月報與年報並定格保存，以站內摘要卡片與未讀紅點提示。
 - **MCP 整合**：以具 scopes 的 API token 授權 AI agent 查詢資料、建立交易及復原交易。
+
+每期預計截止日依刷卡日與卡片設定推算：刷卡日在結帳日當天或之前以當月結帳，之後以次月結帳；繳款日小於結帳日時，首期在結帳次月到期，否則在結帳當月到期。之後逐期加一個月，以設定的繳款日為準，該月沒有這一天才取月底。例如每月 23 日結帳、9 日繳款，2026/12/08 刷卡分六期時為 2027/01/09 至 2027/06/09；新增時的預覽、建立與重建時程使用相同規則。推算不考慮假日與銀行入帳延遲。
 
 信用卡交易新建與付款時程重建的期數限制為 1 至 60 期。變更前已存在的超過 60 期分期仍可查詢及標記既有付款，但不可重建超限時程。舊版 composite 命令建立的 `Transaction` 與 `Installment` 是獨立的歷史紀錄；兩者可分別編輯、刪除或還原，`TransactionId` 僅保留為歷史關聯，不會觸發同步或級聯生命週期。
 
@@ -204,6 +206,32 @@ Restore script 會驗證 metadata 與 integrity、建立 rollback copy，再 ato
 4. **核對**：另用上方 `scripts/backup-sqlite.sh` 建立 verified backup，在隔離環境以 `scripts/restore-sqlite.sh` 還原副本，逐欄比對副本中的 `CreditCardBills` 與匯出檔的筆數、金額、日期、付款狀態及 `CardId` 對應的卡片；不要只比對筆數，也不要以空白測試庫推斷正式資料。無法完成核對就停止升級。
 5. **確認**：核對無誤後設定 `MYEXPENSES_LEGACY_BILLS_EXPORT_SHA256=<錯誤訊息中的 SHA-256>`（對應 `LegacyCreditCardBills__ConfirmedExportSha256`）並重新啟動。若匯出後資料又有變動，雜湊不符，preflight 會重新匯出並再次阻擋。
 6. **驗收與回復**：驗收完成前保持停寫。失敗時以升級前 verified backup 搭配對應的舊版 image 還原；`Down` 只會重建空表，不能用來找回資料。若已恢復寫入，先保存並核對新增異動再還原，避免覆蓋正式資料。
+
+### 跨月卡截止日校正（`CorrectCrossMonthInstallmentDueDates`）
+
+舊版把結帳月當成首期繳款月，繳款日小於結帳日的卡片（例如每月 23 日結帳、9 日繳款）會提前一個月顯示逾期。此 migration 只處理未繳期款：當截止日與「以目前卡片設定、刷卡日及原始期序推算的舊日期」完全相符時，原位改成新規則日期。期款 ID、金額、付款狀態、匯款關聯、財務快照及定格報告都不會變動。已繳、缺截止日、未綁卡、已有匯款關聯、同月卡或日期不符的期款會保留原值，不猜測日期也不重複順延。
+
+1. **停寫**：升級前停止 application 與會寫入的 client、腳本或 MCP 呼叫，避免舊版在升級期間寫入舊規則日期。啟動時照常先建立 pre-migration verified backup，migration 在單一交易內執行，失敗會整批回滾並中止啟動。
+2. **核對**：升級後以 `sqlite3` 列出仍不符新規則的跨月卡未繳期款，這些是卡片設定在刷卡後改過，或曾手動調整過日期的資料，需逐筆對照銀行帳單後人工處理：
+
+   ```bash
+   sqlite3 -header -column /app/data/MyExpenses.db "
+   WITH base AS (
+     SELECT p.Id, p.InstallmentId, p.Period, p.Amount, p.DueDate, i.PurchaseDate, c.StatementDay, c.DueDay,
+            date(substr(i.PurchaseDate, 1, 8) || '01', '+' || (
+              (CASE WHEN CAST(substr(i.PurchaseDate, 9, 2) AS INTEGER) > c.StatementDay THEN 1 ELSE 0 END)
+              + 1 + p.Period - 1) || ' months') AS DueMonth
+     FROM InstallmentPayments p
+     JOIN Installments i ON i.Id = p.InstallmentId
+     JOIN CreditCards c ON c.Id = i.CardId
+     WHERE p.IsPaid = 0 AND p.DueDate IS NOT NULL AND c.DueDay < c.StatementDay)
+   SELECT Id, InstallmentId, Period, Amount, PurchaseDate, StatementDay, DueDay, DueDate,
+          date(DueMonth, '+' || (min(DueDay, CAST(strftime('%d', date(DueMonth, '+1 months', '-1 days')) AS INTEGER)) - 1) || ' days') AS ExpectedDueDate
+   FROM base WHERE DueDate <> ExpectedDueDate ORDER BY InstallmentId, Period;"
+   ```
+
+   同時確認信用卡交易頁的未繳總額與升級前相同、各月明細可查到，且有匯款結清的月份仍顯示原匯款。
+3. **回復**：`Down` 刻意不做任何反向調整，不能對全表減一個月。若需回退，停寫後以上方 `scripts/restore-sqlite.sh` 還原升級前的 verified backup，並搭配舊版 image；若升級後已有新增異動，先保存並核對差異再還原。
 
 ## 開發與驗證
 

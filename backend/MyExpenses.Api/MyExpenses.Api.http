@@ -374,6 +374,9 @@ GET {{MyExpenses.Api_HostAddress}}/api/installments?cardId=1&status=Active
 Accept: application/json
 
 ### GET /api/installments/unpaid-groups - 未繳應付款（按卡片與截止月份彙總，系統估算非銀行帳單）
+# 回應除完整 items、groupCount、paymentCount、totalAmount 外，另含：
+#   recentThrough：系統業務日的下月末（例如業務日 2026-12-15 為 "2027-01-31"）
+#   recentAmount：截止日不晚於 recentThrough（含逾期）的未繳合計，不含未定期限
 GET {{MyExpenses.Api_HostAddress}}/api/installments/unpaid-groups
 Accept: application/json
 

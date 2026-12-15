@@ -64,7 +64,7 @@ function handleOpenUpdate(value: boolean) {
             </svg>
           </DialogClose>
         </div>
-        <div v-if="props.scrollBody" class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div v-if="props.scrollBody" class="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-thin contrast-more:scrollbar-auto">
           <slot />
         </div>
         <slot v-else />

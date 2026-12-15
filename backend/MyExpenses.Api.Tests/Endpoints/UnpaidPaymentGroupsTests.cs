@@ -28,7 +28,7 @@ public sealed class UnpaidPaymentGroupsTests
         await SeedAsync(db, cardB, new DateOnly(2026, 6, 5), (800m, "2026-07-10", false));
         await SeedAsync(db, cardB, new DateOnly(2026, 6, 6), (450m, null, false));
 
-        var result = await InstallmentEndpoints.GetUnpaidGroupsAsync(null, db);
+        var result = await InstallmentEndpoints.GetUnpaidGroupsAsync(null, db, CreateTimeZoneService());
 
         Assert.Equal(
             new[] { (cardB, "2026-07"), (cardA, "2026-07"), (cardA, "2026-08"), (cardA, "2026-09"), (cardB, (string?)null) },
@@ -53,11 +53,69 @@ public sealed class UnpaidPaymentGroupsTests
         await SeedAsync(db, cardA, new DateOnly(2026, 6, 1), (1000m, "2026-07-15", false));
         await SeedAsync(db, cardB, new DateOnly(2026, 6, 1), (800m, "2026-07-10", false), (300m, null, false));
 
-        var result = await InstallmentEndpoints.GetUnpaidGroupsAsync(cardB, db);
+        var result = await InstallmentEndpoints.GetUnpaidGroupsAsync(cardB, db, CreateTimeZoneService());
 
         Assert.All(result.Items, group => Assert.Equal(cardB, group.CardId));
         Assert.Equal(new string?[] { "2026-07", null }, result.Items.Select(group => group.DueMonth));
         Assert.Equal(1100m, result.TotalAmount);
+    }
+
+    /// <summary>
+    /// 驗證系統業務日 2026/12/15 時，近期區間截至下月末 2027/01/31：多卡的逾期、本月與下月最後一天全部計入近期，
+    /// 再下一月首日與未定期限只計入未繳總額，完整群組順序不變。
+    /// </summary>
+    [Fact]
+    public async Task GetUnpaidGroups_SumsRecentThroughEndOfNextMonth()
+    {
+        await using var db = await CreateDbAsync();
+        var (cardA, cardB) = await SeedCardsAsync(db);
+        await SeedAsync(db, cardA, new DateOnly(2026, 10, 1), (100m, "2026-11-20", false));
+        await SeedAsync(db, cardA, new DateOnly(2026, 11, 1), (200m, "2026-12-15", false), (300m, "2027-01-31", false), (400m, "2027-02-01", false));
+        await SeedAsync(db, cardB, new DateOnly(2026, 11, 1), (50m, "2026-12-10", true), (500m, "2027-01-10", false));
+        await SeedAsync(db, cardB, new DateOnly(2026, 11, 2), (600m, null, false));
+
+        var all = await InstallmentEndpoints.GetUnpaidGroupsAsync(null, db, CreateTimeZoneService());
+        var single = await InstallmentEndpoints.GetUnpaidGroupsAsync(cardA, db, CreateTimeZoneService());
+
+        Assert.Equal(new DateOnly(2027, 1, 31), all.RecentThrough);
+        Assert.Equal(1100m, all.RecentAmount);
+        Assert.Equal(2100m, all.TotalAmount);
+        Assert.Equal(
+            new[] { (cardA, "2026-11"), (cardA, "2026-12"), (cardB, "2027-01"), (cardA, "2027-01"), (cardA, "2027-02"), (cardB, (string?)null) },
+            all.Items.Select(group => ((int)group.CardId!, group.DueMonth)).ToArray());
+        Assert.Equal(new DateOnly(2027, 1, 31), single.RecentThrough);
+        Assert.Equal(600m, single.RecentAmount);
+        Assert.Equal(1000m, single.TotalAmount);
+    }
+
+    /// <summary>驗證沒有未繳期款時兩項合計皆為零，近期區間仍依系統業務日回傳。</summary>
+    [Fact]
+    public async Task GetUnpaidGroups_EmptyReturnsZeroTotals()
+    {
+        await using var db = await CreateDbAsync();
+        await SeedCardsAsync(db);
+
+        var result = await InstallmentEndpoints.GetUnpaidGroupsAsync(null, db, CreateTimeZoneService());
+
+        Assert.Empty(result.Items);
+        Assert.Equal(0m, result.RecentAmount);
+        Assert.Equal(0m, result.TotalAmount);
+        Assert.Equal(new DateOnly(2027, 1, 31), result.RecentThrough);
+    }
+
+    /// <summary>驗證近期區間依系統時區的業務日決定：UTC 仍是 12/31 但台北已是 1/1 時，下月末為 2/28。</summary>
+    [Fact]
+    public async Task GetUnpaidGroups_UsesSystemTimeZoneBusinessDate()
+    {
+        await using var db = await CreateDbAsync();
+        await SeedCardsAsync(db);
+
+        var result = await InstallmentEndpoints.GetUnpaidGroupsAsync(
+            null,
+            db,
+            CreateTimeZoneService(new DateTimeOffset(2026, 12, 31, 17, 0, 0, TimeSpan.Zero)));
+
+        Assert.Equal(new DateOnly(2027, 2, 28), result.RecentThrough);
     }
 
     /// <summary>驗證明細依卡片與截止月份列出全部未繳期款，包含較早購買的分期，不受刷卡日或分頁限制。</summary>
@@ -95,6 +153,19 @@ public sealed class UnpaidPaymentGroupsTests
         var exception = await Assert.ThrowsAsync<FinancialCommandException>(() =>
             InstallmentEndpoints.GetUnpaidItemsAsync(cardA, "2026-7", db));
         Assert.Equal(400, exception.StatusCode);
+    }
+
+    /// <summary>建立以 Asia/Taipei 為系統時區、時鐘固定的時區服務，預設業務日為 2026/12/15。</summary>
+    private static TimeZoneService CreateTimeZoneService(DateTimeOffset? utcNow = null)
+        => new(
+            Microsoft.Extensions.Options.Options.Create(new MyExpenses.Api.Options.TimeZoneOptions { Default = "Asia/Taipei" }),
+            new FixedTimeProvider(utcNow ?? new DateTimeOffset(2026, 12, 15, 4, 0, 0, TimeSpan.Zero)));
+
+    /// <summary>回傳固定 UTC 時間的時鐘，讓業務日可重現。</summary>
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        /// <summary>回傳固定的 UTC 時間。</summary>
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 
     /// <summary>建立隔離的記憶體 SQLite context。</summary>

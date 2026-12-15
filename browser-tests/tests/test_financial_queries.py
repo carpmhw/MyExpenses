@@ -49,11 +49,11 @@ def test_category_chart_click_drills_into_expenses_and_back_restores_selection(m
     mocked_page.wait_for_timeout(500)
     box = chart.bounding_box()
     assert box is not None
-    for legend_height in (32, 48, 24, 64):
-        radius = min(box["width"], box["height"] - legend_height) / 2
-        mocked_page.mouse.click(box["x"] + box["width"] / 2 + radius * 0.75, box["y"] + (box["height"] - legend_height) / 2)
-        if food.get_attribute("aria-pressed") == "true":
-            break
+    # 選取是切換式，只能點一次：點擊後立即讀取屬性可能早於 Vue 重繪，若據此重點會把選取取消。
+    # 底部圖例約 32px；點在圓心右方 0.75 半徑處，落在從 12 點鐘順時針佔 60% 的「餐飲」扇形內。
+    legend_height = 32
+    radius = min(box["width"], box["height"] - legend_height) / 2
+    mocked_page.mouse.click(box["x"] + box["width"] / 2 + radius * 0.75, box["y"] + (box["height"] - legend_height) / 2)
     expect(food).to_have_attribute("aria-pressed", "true")
 
     mocked_page.get_by_role("button", name="查看相關交易").click()

@@ -165,11 +165,17 @@ export interface UnpaidPaymentGroup {
   amount: number
 }
 
+/**
+ * 完整未繳群組與兩項合計。recentThrough 為後端以系統時區業務日算出的下月末（YYYY-MM-DD），
+ * recentAmount 為截止日不晚於該日（含逾期）的未繳合計；舊版後端不回傳這兩欄，前端須視為近期金額不可用。
+ */
 export interface UnpaidPaymentGroupsResponse {
   items: UnpaidPaymentGroup[]
   groupCount: number
   paymentCount: number
   totalAmount: number
+  recentThrough?: string
+  recentAmount?: number
 }
 
 export interface UnpaidPaymentItem {

@@ -51,7 +51,7 @@ const onePeriodInstallment: Installment = {
 }
 
 // 建立信用卡交易頁所需的穩定 API 回應。
-function mockPageData(items: Installment[] = []): void {
+function mockPageData(items: Installment[] = [], cards = [card]): void {
   vi.spyOn(api.installments, 'list').mockResolvedValue({
     items,
     total: items.length,
@@ -64,13 +64,13 @@ function mockPageData(items: Installment[] = []): void {
       duePaymentCount: items.reduce((count, item) => count + item.payments.filter(payment => !payment.isPaid).length, 0),
     },
   })
-  vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: [card], total: 1, page: 1, pageSize: 999 })
-  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0 })
+  vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: cards, total: cards.length, page: 1, pageSize: 999 })
+  vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
 }
 
 // 開啟信用卡交易新增視窗並回傳其 DOM 節點。
-async function openCreateForm() {
-  mockPageData()
+async function openCreateForm(cards = [card]) {
+  mockPageData([], cards)
   const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
   await flushPromises()
   const createButton = wrapper.findAll('button').find(button => button.text().includes('新增'))
@@ -240,6 +240,28 @@ describe('信用卡交易表單', () => {
 
     expect(create).toHaveBeenCalledTimes(2)
     expect(create.mock.calls[0]?.[1]).not.toBe(create.mock.calls[1]?.[1])
+    wrapper.unmount()
+  })
+
+  it('跨月卡預覽以結帳次月為首期，與後端保存的截止日一致', async () => {
+    const crossMonthCard = { ...card, id: 5, lastFourDigits: '5678', statementDay: 23, dueDay: 9 }
+    const { wrapper, dialog } = await openCreateForm([crossMonthCard])
+    setInput(dialog.querySelector<HTMLInputElement>('#credit-card-transaction-total-amount')!, '37579')
+    setInput(dialog.querySelector<HTMLInputElement>('#credit-card-transaction-periods')!, '6')
+    const cardSelect = dialog.querySelector<HTMLSelectElement>('#credit-card-transaction-card')!
+    cardSelect.value = '5'
+    cardSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    setInput(dialog.querySelector<HTMLInputElement>('#credit-card-transaction-date')!, '2026-12-08')
+    await flushPromises()
+
+    const preview = dialog.querySelector('[data-testid="credit-card-transaction-schedule-preview"]')!
+    expect(preview.textContent).toContain('第 1 期 · 2027/01/09')
+    expect(preview.textContent).toContain('第 6 期 · 2027/06/09')
+    expect(preview.textContent).not.toContain('2026/12/09')
+
+    setInput(dialog.querySelector<HTMLInputElement>('#credit-card-transaction-date')!, '2026-12-24')
+    await flushPromises()
+    expect(preview.textContent).toContain('第 1 期 · 2027/02/09')
     wrapper.unmount()
   })
 

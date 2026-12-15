@@ -125,6 +125,23 @@ const scheduleQuery = useAsyncQuery<Installment | null>({
 const installments = computed(() => installmentListQuery.data.value?.items ?? [])
 const summary = computed(() => installmentListQuery.data.value?.summary ?? null)
 const unpaidGroups = computed(() => unpaidGroupsQuery.data.value?.items ?? [])
+// 預設只列近期（逾期、本月、下月）群組；展開狀態只切換顯示列，不改變查詢、排序或兩項金額。
+const unpaidExpanded = ref(false)
+// 舊版後端缺少近期欄位時無法判斷區間，改列完整群組並標示近期金額不可用。
+const unpaidRecentThrough = computed(() => {
+  const data = unpaidGroupsQuery.data.value
+  return data?.recentThrough !== undefined && data.recentAmount !== undefined ? data.recentThrough : null
+})
+// 後端已依最早截止日排序；以日期字串比較，未定期限不屬於近期。
+const recentUnpaidGroups = computed(() => unpaidRecentThrough.value === null
+  ? unpaidGroups.value
+  : unpaidGroups.value.filter(group => group.earliestDueDate !== null && group.earliestDueDate.slice(0, 10) <= unpaidRecentThrough.value!))
+const hiddenUnpaidGroupCount = computed(() => unpaidGroups.value.length - recentUnpaidGroups.value.length)
+const visibleUnpaidGroups = computed(() => unpaidExpanded.value ? unpaidGroups.value : recentUnpaidGroups.value)
+// 切換卡片代表新的查看範圍，回到近期模式。
+watch(filterCardId, () => {
+  unpaidExpanded.value = false
+})
 const route = useRoute()
 const router = useRouter()
 // 舊同卡連結的說明只在仍指定該卡時顯示；改選其他卡片即不再是「同卡」語意。
@@ -290,10 +307,16 @@ function calculatePreviewAmounts(totalAmount: number, periods: number): number[]
   return Array.from({ length: periods }, (_, index) => index === periods - 1 ? perPeriod + remainder : perPeriod)
 }
 
-// 依信用卡結帳週期計算付款預覽到期日。
+/**
+ * 依信用卡結帳週期計算付款預覽到期日，規則須與後端 InstallmentScheduleCalculator 一致：
+ * 刷卡日晚於結帳日才進入次月結帳，繳款日早於結帳日再順延一月，最後才依期序加月並限制月底。
+ * 在前端計算以免輸入時反覆呼叫 API。
+ */
 function calculatePreviewDueDate(purchaseDate: string, selectedCard: CreditCard, period: number): string {
   const [year, month, day] = purchaseDate.slice(0, 10).split('-').map(Number)
-  const monthIndex = month - 1 + (day > selectedCard.statementDay ? 1 : 0) + period - 1
+  const statementOffset = day > selectedCard.statementDay ? 1 : 0
+  const dueOffset = selectedCard.dueDay < selectedCard.statementDay ? 1 : 0
+  const monthIndex = month - 1 + statementOffset + dueOffset + period - 1
   const targetYear = year + Math.floor(monthIndex / 12)
   const targetMonth = (monthIndex % 12) + 1
   const targetDay = Math.min(selectedCard.dueDay, new Date(targetYear, targetMonth, 0).getDate())
@@ -607,65 +630,78 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
           <span>目前無未繳應付款</span>
         </div>
         <template v-else>
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm">
-              <caption class="sr-only">未繳應付款</caption>
-              <thead>
-                <tr class="border-b border-border-default">
-                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">信用卡</th>
-                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">截止月份</th>
-                  <th scope="col" class="text-right py-2 pr-2 text-text-secondary font-medium">筆數</th>
-                  <th scope="col" class="text-right py-2 pr-2 text-text-secondary font-medium">應繳金額</th>
-                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">最早截止日</th>
-                  <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">狀態</th>
-                  <th scope="col" class="py-2 text-text-secondary font-medium"><span class="sr-only">操作</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="group in unpaidGroups" :key="`${group.cardId}-${group.dueMonth}`" class="border-b border-border-default last:border-b-0">
-                  <td class="py-2 pr-2 text-text-primary">{{ groupCardLabel(group) }}</td>
-                  <td class="py-2 pr-2 text-text-primary">{{ group.dueMonth ?? '未定期限' }}</td>
-                  <td class="py-2 pr-2 text-right text-text-primary">{{ group.count }}</td>
-                  <td class="py-2 pr-2 text-right text-text-primary font-medium">{{ formatMoney(group.amount) }}</td>
-                  <td
-                    class="py-2 pr-2"
-                    :class="group.earliestDueDate && isDateOnlyBefore(group.earliestDueDate, timeZone.getToday()) ? 'text-color-expense-text font-medium' : 'text-text-primary'"
-                  >
-                    {{ formatDate(group.earliestDueDate) }}
-                  </td>
-                  <td
-                    class="py-2 pr-2 text-xs font-medium"
-                    :class="group.earliestDueDate ? {
-                      'text-color-expense-text': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'overdue',
-                      'text-color-warning-text': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'soon',
-                      'text-text-secondary': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'normal',
-                    } : 'text-text-secondary'"
-                  >
-                    {{ group.earliestDueDate ? describeDueDate(group.earliestDueDate, timeZone.getToday()).text : '未定期限' }}
-                  </td>
-                  <td class="py-1 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      :aria-label="`查看 ${groupCardLabel(group)} ${group.dueMonth ?? '未定期限'} 的應繳明細`"
-                      class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      @click="unpaidDetailGroup = group"
-                    >查看明細</button>
-                    <button
-                      v-if="group.cardId !== null && group.dueMonth !== null"
-                      type="button"
-                      :aria-label="`繳納 ${groupCardLabel(group)} ${group.dueMonth} 卡費`"
-                      class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
-                      @click="payUnpaidGroup(group)"
-                    >繳款</button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div id="unpaid-groups-region">
+            <p v-if="visibleUnpaidGroups.length === 0" class="py-2 text-sm text-text-secondary">近期無應繳款項</p>
+            <div v-else class="overflow-x-auto">
+              <table class="w-full text-sm">
+                <caption class="sr-only">{{ unpaidExpanded || unpaidRecentThrough === null ? '未繳應付款' : '近期未繳應付款' }}</caption>
+                <thead>
+                  <tr class="border-b border-border-default">
+                    <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">信用卡</th>
+                    <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">截止月份</th>
+                    <th scope="col" class="text-right py-2 pr-2 text-text-secondary font-medium">筆數</th>
+                    <th scope="col" class="text-right py-2 pr-2 text-text-secondary font-medium">應繳金額</th>
+                    <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">最早截止日</th>
+                    <th scope="col" class="text-left py-2 pr-2 text-text-secondary font-medium">狀態</th>
+                    <th scope="col" class="py-2 text-text-secondary font-medium"><span class="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="group in visibleUnpaidGroups" :key="`${group.cardId}-${group.dueMonth}`" class="border-b border-border-default last:border-b-0">
+                    <td class="py-2 pr-2 text-text-primary">{{ groupCardLabel(group) }}</td>
+                    <td class="py-2 pr-2 text-text-primary">{{ group.dueMonth ?? '未定期限' }}</td>
+                    <td class="py-2 pr-2 text-right text-text-primary">{{ group.count }}</td>
+                    <td class="py-2 pr-2 text-right text-text-primary font-medium">{{ formatMoney(group.amount) }}</td>
+                    <td
+                      class="py-2 pr-2"
+                      :class="group.earliestDueDate && isDateOnlyBefore(group.earliestDueDate, timeZone.getToday()) ? 'text-color-expense-text font-medium' : 'text-text-primary'"
+                    >
+                      {{ formatDate(group.earliestDueDate) }}
+                    </td>
+                    <td
+                      class="py-2 pr-2 text-xs font-medium"
+                      :class="group.earliestDueDate ? {
+                        'text-color-expense-text': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'overdue',
+                        'text-color-warning-text': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'soon',
+                        'text-text-secondary': describeDueDate(group.earliestDueDate, timeZone.getToday()).tone === 'normal',
+                      } : 'text-text-secondary'"
+                    >
+                      {{ group.earliestDueDate ? describeDueDate(group.earliestDueDate, timeZone.getToday()).text : '未定期限' }}
+                    </td>
+                    <td class="py-1 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        :aria-label="`查看 ${groupCardLabel(group)} ${group.dueMonth ?? '未定期限'} 的應繳明細`"
+                        class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        @click="unpaidDetailGroup = group"
+                      >查看明細</button>
+                      <button
+                        v-if="group.cardId !== null && group.dueMonth !== null"
+                        type="button"
+                        :aria-label="`繳納 ${groupCardLabel(group)} ${group.dueMonth} 卡費`"
+                        class="inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+                        @click="payUnpaidGroup(group)"
+                      >繳款</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
-          <div class="flex justify-end pt-2 mt-2 border-t border-border-default">
-            <span class="text-sm text-text-secondary">
-              未繳總額 <strong class="text-text-primary">{{ formatMoney(unpaidGroupsQuery.data.value?.totalAmount ?? 0) }}</strong>
-            </span>
+          <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-2 mt-2 border-t border-border-default">
+            <button
+              v-if="hiddenUnpaidGroupCount > 0"
+              type="button"
+              aria-controls="unpaid-groups-region"
+              :aria-expanded="unpaidExpanded"
+              class="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-sm font-medium text-accent-primary hover:bg-bg-raised cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+              @click="unpaidExpanded = !unpaidExpanded"
+            >{{ unpaidExpanded ? '收合為近期' : `展開其餘 ${hiddenUnpaidGroupCount} 組` }}</button>
+            <div class="ml-auto flex flex-wrap justify-end gap-x-4 gap-y-1 text-sm text-text-secondary">
+              <span v-if="unpaidRecentThrough !== null">近期應繳（截至 {{ formatDate(unpaidRecentThrough) }}） <strong class="text-text-primary">{{ formatMoney(unpaidGroupsQuery.data.value?.recentAmount ?? 0) }}</strong></span>
+              <span v-else>近期應繳 <strong class="text-text-primary">暫不可用</strong></span>
+              <span>未繳總額 <strong class="text-text-primary">{{ formatMoney(unpaidGroupsQuery.data.value?.totalAmount ?? 0) }}</strong></span>
+            </div>
           </div>
         </template>
       </Card>

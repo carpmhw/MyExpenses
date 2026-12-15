@@ -29,7 +29,7 @@ def privacy_api(route: Route) -> None:
     if path.endswith("/reports/dashboard-summary"):
         route_json(route, {"totalWithdrawals": UNIQUE, "withdrawalCount": 1, "totalExpenses": UNIQUE, "expenseCount": 1, "disposableBalance": UNIQUE, "installmentDueAmount": UNIQUE, "installmentDuePaymentCount": 1, "activeInstallmentCount": 1, "previousDisposableBalance": 1, "baseCurrency": "TWD", "exchangeRateUpdatedAt": None, "exchangeRateIsStale": False, "conversionAvailable": True})
     elif path.endswith("/installments/unpaid-groups"):
-        route_json(route, {"items": [{"cardId": 5, "cardBankName": "隱私銀行", "cardLastFourDigits": "5555", "dueMonth": "2026-12", "earliestDueDate": "2026-12-20", "count": 1, "amount": UNIQUE}], "groupCount": 1, "paymentCount": 1, "totalAmount": UNIQUE})
+        route_json(route, {"items": [{"cardId": 5, "cardBankName": "隱私銀行", "cardLastFourDigits": "5555", "dueMonth": "2026-12", "earliestDueDate": "2026-12-20", "count": 1, "amount": UNIQUE}], "groupCount": 1, "paymentCount": 1, "totalAmount": UNIQUE, "recentThrough": "2027-01-31", "recentAmount": UNIQUE})
     elif path.endswith("/transactions"):
         route_json(route, {**page, "items": [{"id": 1, "type": "Expense", "amount": UNIQUE, "date": "2026-12-01", "description": "隱私測試", "notes": None, "categoryId": 1, "paymentMethodId": None, "createdAt": "2026-12-01T00:00:00Z", "category": CATEGORY, "paymentMethod": None}], "summary": {"totalAmount": UNIQUE, "totalIncome": 0, "totalExpense": UNIQUE, "count": 1, "dailyAverage": UNIQUE, "maxAmount": UNIQUE}})
     elif path.endswith("/withdrawals"):

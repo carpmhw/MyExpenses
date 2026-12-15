@@ -76,12 +76,17 @@ public sealed record UnpaidPaymentGroup(
     int Count,
     decimal Amount);
 
-/// <summary>完整未繳期款彙總，不受交易或分期列表分頁影響。</summary>
+/// <summary>
+/// 完整未繳期款彙總，不受交易或分期列表分頁影響。RecentThrough 為系統業務日的下月末，
+/// RecentAmount 為截止日不晚於該日（含逾期）的未繳合計，不含未定期限。
+/// </summary>
 public sealed record UnpaidPaymentGroupsResponse(
     IReadOnlyList<UnpaidPaymentGroup> Items,
     int GroupCount,
     int PaymentCount,
-    decimal TotalAmount);
+    decimal TotalAmount,
+    DateOnly RecentThrough,
+    decimal RecentAmount);
 
 /// <summary>單一未繳期款與其原交易資訊。</summary>
 public sealed record UnpaidPaymentItem(
