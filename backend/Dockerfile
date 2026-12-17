@@ -22,4 +22,4 @@ ENV DataProtection__KeyDirectory=/app/keys
 VOLUME /app/data
 VOLUME /app/keys
 ENTRYPOINT ["dotnet", "MyExpenses.Api.dll"]
-HEALTHCHECK --interval=10s --timeout=5s --retries=12 --start-period=15s CMD ["sh", "-c", "test \"$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/health/ready)\" = \"200\""]
+HEALTHCHECK --interval=30s --timeout=5s --retries=4 --start-period=15s CMD ["sh", "-c", "test \"$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/health/ready)\" = \"200\""]

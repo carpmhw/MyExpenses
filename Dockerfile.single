@@ -38,4 +38,4 @@ VOLUME /app/data
 VOLUME /app/keys
 
 ENTRYPOINT ["/entrypoint.single.sh"]
-HEALTHCHECK --interval=10s --timeout=5s --retries=12 --start-period=20s CMD ["sh", "-c", "test \"$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1/health/ready)\" = \"200\""]
+HEALTHCHECK --interval=30s --timeout=5s --retries=4 --start-period=20s CMD ["sh", "-c", "test \"$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1/health/ready)\" = \"200\""]
