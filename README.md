@@ -123,8 +123,8 @@ curl --fail http://localhost/health/ready
 | Mode | 入口與限制 |
 | --- | --- |
 | `Local` | 預設綁定 `127.0.0.1`，通常使用 `http://localhost`。 |
-| `Lan` | 綁定明確 LAN address；plain HTTP 只適合可信 home network。 |
-| `Remote` | 必須使用 HTTPS、Secure cookie 及明確的 proxy/network 信任範圍。 |
+| `Lan` | 綁定明確 LAN address。Plain HTTP 只適合可信 home network，不可直接暴露到 internet。 |
+| `Remote` | 必須使用 HTTPS、Secure cookie 及明確的 proxy/network 信任範圍；HTTP 必須 redirect 到 HTTPS 或被拒絕。 |
 
 Remote 範例：
 
@@ -145,6 +145,31 @@ export Deployment__TrustedNetworks__0=172.20.0.0/16
 Data Protection keys、SQLite database 與 backups 都使用 persistent volumes。遺失 keys 會讓既有 browser sessions 失效，但不會刪除財務資料。
 
 映像來源驗證與警告排查流程見 [映像來源與 Query 10103 診斷](docs/image-provenance-query-10103.md)。
+
+### 容器健康檢查
+
+正式映像與 Compose 使用相同的就緒探測，穩定運行時每 30 秒檢查一次 `/health/ready`，Docker 逾時 5 秒，連續 4 次失敗判定 `unhealthy`。
+
+| 服務 | 探測目標 | 啟動寬限期 |
+| --- | --- | --- |
+| 雙容器 `backend` | `http://127.0.0.1:5000/health/ready`，curl 須回應 HTTP 200 | 15 秒 |
+| 雙容器 `frontend` | 經本機 nginx 的 `/health/ready`，wget 成功 | 5 秒 |
+| 單容器 `app` | 經本機 nginx 的 `/health/ready`，curl 須回應 HTTP 200 | 20 秒 |
+
+三者都帶 `X-Forwarded-Proto: https`，檢查的是 SQLite 就緒狀態而非程序存活。
+
+- **啟動**：雙容器的 `frontend` 等 `backend` 健康後才啟動；寬限期結束後的探測間隔為 30 秒，首次回報 `healthy` 可能比過去晚。單容器在啟動 nginx 前每秒輪詢後端，不受探測週期影響。
+- **故障與恢復**：持續立即失敗時，約 90–120 秒（另加各次探測耗時）轉為 `unhealthy`；恢復後最多約 30 秒再加一次探測時間回到 `healthy`，並清除失敗計數。`unhealthy` 不會自動重啟容器。
+- **手動檢查**：不必等待探測週期，直接查詢入口或容器狀態：
+
+  ```bash
+  curl --fail http://localhost/health/ready
+  docker inspect --format '{{json .State.Health}}' <container>
+  ```
+
+- **開發環境**：`docker-compose.development.yml` 明確覆寫為 10 秒／12 次，維持快速回饋。
+- **套用**：重新建置映像後，以原 Compose 專案及資料卷重新建立容器，再用 `docker inspect --format '{{json .Config.Healthcheck}}' <container>` 確認實際設定。只更新 Compose 就能套用新週期；直接使用映像的部署須更新映像才有新預設。
+- **回退**：還原原設定與映像並重新建立容器，保留資料、備份及 Data Protection keys 的 volumes。
 
 ## MCP Server
 

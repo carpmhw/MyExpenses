@@ -32,9 +32,9 @@ services:
       - Deployment__TrustedNetworks__1=127.0.0.1/32
     healthcheck:
       test: ["CMD-SHELL", "test \"$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/health/ready)\" = \"200\""]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 12
+      retries: 4
       start_period: 15s
 
   frontend:
@@ -53,9 +53,9 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--header=X-Forwarded-Proto: https", "--output-document=/dev/null", "http://127.0.0.1/health/ready"]
-      interval: 10s
+      interval: 30s
       timeout: 5s
-      retries: 12
+      retries: 4
       start_period: 5s
 
 volumes:

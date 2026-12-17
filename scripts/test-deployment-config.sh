@@ -40,6 +40,60 @@ assert_service_has_no_ports() {
     fi
 }
 
+# 驗證指定 Compose service 的 healthcheck 區段完全等於預期內容；
+# 以整段比對避免只改到週期卻漏掉逾時、寬限期或探測命令的變動。
+assert_service_healthcheck() {
+    file=$1
+    service=$2
+    expected=$3
+    actual=$(awk -v service="$service" '
+        $0 == "  " service ":" { in_service = 1; next }
+        in_service && /^  [^[:space:]]/ { in_service = 0 }
+        in_service && $0 == "    healthcheck:" { in_health = 1; next }
+        in_health && !/^      / { in_health = 0 }
+        in_health { sub(/^      /, ""); print }
+    ' "$ROOT_DIR/$file")
+    [ "$actual" = "$expected" ] || \
+        fail "$file 的 $service healthcheck 不符預期:
+$actual"
+}
+
+# 驗證正式映像與 Compose 的就緒探測一致（30 秒／4 次），開發 Compose 仍維持 10 秒／12 次快速回饋。
+assert_healthcheck_contract() {
+    backend_probe="test \\\"\$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/health/ready)\\\" = \\\"200\\\""
+    single_probe="test \\\"\$(curl --fail --silent --show-error --max-time 4 -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code}' http://127.0.0.1/health/ready)\\\" = \\\"200\\\""
+    frontend_probe='"wget", "--quiet", "--header=X-Forwarded-Proto: https", "--output-document=/dev/null", "http://127.0.0.1/health/ready"'
+
+    assert_service_healthcheck docker-compose.yml backend "test: [\"CMD-SHELL\", \"$backend_probe\"]
+interval: 30s
+timeout: 5s
+retries: 4
+start_period: 15s"
+    assert_service_healthcheck docker-compose.yml frontend "test: [\"CMD\", $frontend_probe]
+interval: 30s
+timeout: 5s
+retries: 4
+start_period: 5s"
+    assert_service_healthcheck docker-compose.single.yml app "test: [\"CMD-SHELL\", \"$single_probe\"]
+interval: 30s
+timeout: 5s
+retries: 4
+start_period: 20s"
+    assert_service_healthcheck docker-compose.development.yml backend "test: [\"CMD-SHELL\", \"$backend_probe\"]
+interval: 10s
+timeout: 5s
+retries: 12
+start_period: 15s"
+
+    assert_contains backend/Dockerfile "HEALTHCHECK --interval=30s --timeout=5s --retries=4 --start-period=15s CMD [\"sh\", \"-c\", \"$backend_probe\"]"
+    assert_contains frontend/Dockerfile "HEALTHCHECK --interval=30s --timeout=5s --retries=4 --start-period=5s CMD [$frontend_probe]"
+    assert_contains Dockerfile.single "HEALTHCHECK --interval=30s --timeout=5s --retries=4 --start-period=20s CMD [\"sh\", \"-c\", \"$single_probe\"]"
+    for file in backend/Dockerfile frontend/Dockerfile Dockerfile.single; do
+        [ "$(grep -c '^HEALTHCHECK ' "$ROOT_DIR/$file")" -eq 1 ] || \
+            fail "$file 應只有一個 HEALTHCHECK 指令"
+    done
+}
+
 # 驗證 backend-bearing image 使用可追蹤且一致的 OCI source/revision 契約。
 assert_image_metadata_contract() {
     for file in backend/Dockerfile Dockerfile.single; do
@@ -348,6 +402,7 @@ main() {
     assert_contains entrypoint.single.sh 'health/ready'
     assert_contains entrypoint.single.sh "-w '%{http_code}'"
     assert_contains scripts/smoke-deployment.sh "--write-out '%{http_code}'"
+    assert_healthcheck_contract
     assert_no_reusable_production_secrets
 
     assert_nginx_networks_are_unique frontend/entrypoint.sh
