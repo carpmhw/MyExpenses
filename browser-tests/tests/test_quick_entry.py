@@ -39,6 +39,9 @@ def test_new_transaction_form_starts_with_amount_at_375(mocked_page: Page) -> No
 
     dialog = mocked_page.get_by_role("dialog", name="新增交易")
     expect(dialog.get_by_label("金額")).to_be_focused()
+    for name in ("支出", "收入"):
+        target = dialog.get_by_role("radio", name=name).locator("..").bounding_box()
+        assert target is not None and target["height"] >= 44, target
     ids = tab_sequence(mocked_page, 14)
     assert_subsequence(ids, [
         "transaction-amount",
@@ -90,6 +93,11 @@ def test_desktop_quick_entry_menu_cancel_restores_focus_and_choice_opens_income(
     dialog = mocked_page.get_by_role("dialog", name="新增交易")
     expect(dialog.get_by_label("收入")).to_be_checked()
     expect(dialog.get_by_label("金額")).to_be_focused()
+    amount = dialog.get_by_label("金額").bounding_box()
+    switch = dialog.get_by_role("group", name="交易類型").locator("div").bounding_box()
+    assert amount and switch
+    assert switch["y"] == amount["y"]
+    assert switch["height"] == amount["height"]
     expect(mocked_page.get_by_role("dialog")).to_have_count(1)
 
     mocked_page.go_back()

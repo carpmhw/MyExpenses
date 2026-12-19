@@ -297,13 +297,12 @@ onMounted(focusFirstField)
 
         <fieldset v-else-if="field === 'type'" class="min-w-0">
           <legend class="block text-sm font-medium text-text-primary mb-1">交易類型</legend>
-          <div class="grid grid-cols-2 gap-1 rounded-lg bg-bg-raised p-1">
+          <div class="grid grid-cols-2 gap-1 rounded-lg bg-bg-raised px-1">
             <label
               v-for="option in typeOptions"
               :key="option.value"
               :class="[
-                'flex min-h-11 items-center justify-center rounded-md text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus-ring',
-                form.type === option.value ? 'bg-bg-active font-medium text-text-primary shadow-sm' : 'text-text-secondary',
+                'grid min-h-11 py-1 rounded-md text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus-ring',
                 fieldsDisabled || isHistoricalCreditCard ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
               ]"
             >
@@ -317,7 +316,10 @@ onMounted(focusFirstField)
                 :disabled="fieldsDisabled || isHistoricalCreditCard"
                 @change="setTransactionType(option.value)"
               />
-              {{ option.label }}
+              <span
+                class="grid place-items-center rounded-md transition-colors"
+                :class="form.type === option.value ? 'bg-bg-active font-medium text-text-primary shadow-sm' : 'text-text-secondary'"
+              >{{ option.label }}</span>
             </label>
           </div>
         </fieldset>
