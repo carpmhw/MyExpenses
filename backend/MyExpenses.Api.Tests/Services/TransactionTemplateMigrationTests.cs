@@ -9,6 +9,26 @@ public sealed class TransactionTemplateMigrationTests
 {
     private const string BeforeTemplates = "20261220152709_AddInstallmentCategory";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReferenceTables_UseAutoincrementOnFreshAndUpgradedDatabases(bool upgrade)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:;Foreign Keys=True");
+        await connection.OpenAsync();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        if (upgrade) await db.Database.MigrateAsync(BeforeTemplates);
+        await db.Database.MigrateAsync();
+
+        var tables = await DumpAsync(connection, """
+            SELECT name FROM sqlite_schema
+            WHERE type = 'table' AND name IN ('Categories', 'PaymentMethods', 'CreditCards')
+              AND sql LIKE '%AUTOINCREMENT%'
+            ORDER BY name
+            """);
+        Assert.Equal(new[] { "Categories", "CreditCards", "PaymentMethods" }, tables);
+    }
+
     /// <summary>驗證升級只新增空的範本表，既有交易、刷卡與參照資料逐欄不變。</summary>
     [Fact]
     public async Task Migration_AddsEmptyTemplateTableAndKeepsExistingData()

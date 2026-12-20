@@ -56,9 +56,9 @@ const categories: Category[] = [
   { id: 9, name: '薪資', type: 'Income', icon: 'wallet', color: '#00f', sortOrder: 3 },
 ]
 
-// 建立信用卡交易頁所需的穩定 API 回應。
+/** 使用完整選項陣列，讓交易列表分頁不影響可用分類與卡片。 */
 function mockPageData(items: Installment[] = [], cards = [card]): void {
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: categories, total: categories.length, page: 1, pageSize: 100 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue(categories)
   vi.spyOn(api.installments, 'list').mockResolvedValue({
     items,
     total: items.length,
@@ -71,7 +71,7 @@ function mockPageData(items: Installment[] = [], cards = [card]): void {
       duePaymentCount: items.reduce((count, item) => count + item.payments.filter(payment => !payment.isPaid).length, 0),
     },
   })
-  vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: cards, total: cards.length, page: 1, pageSize: 999 })
+  vi.spyOn(api.creditCards, 'all').mockResolvedValue(cards)
   vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
 }
 
@@ -274,9 +274,9 @@ describe('信用卡交易表單', () => {
 
   it('信用卡選項載入失敗時顯示錯誤並提供重試', async () => {
     mockPageData()
-    const cards = vi.mocked(api.creditCards.list)
+    const cards = vi.mocked(api.creditCards.all)
       .mockRejectedValueOnce(new Error('cards unavailable'))
-      .mockResolvedValueOnce({ items: [card], total: 1, page: 1, pageSize: 999 })
+      .mockResolvedValueOnce([card])
     const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
     await flushPromises()
 
@@ -314,11 +314,36 @@ describe('信用卡交易表單', () => {
     second.wrapper.unmount()
   })
 
+  it('可選擇第 101 張卡及第 101 個支出分類建立刷卡交易', async () => {
+    const cards = Array.from({ length: 101 }, (_, i) => ({ ...card, id: i + 1, bankName: `銀行 ${i + 1}` }))
+    mockPageData([], cards)
+    vi.mocked(api.categories.all).mockResolvedValueOnce(Array.from({ length: 101 }, (_, i) => ({
+      ...categories[0], id: i + 201, name: `支出 ${i + 1}`,
+    })))
+    const create = vi.spyOn(api.installments, 'create').mockResolvedValue(onePeriodInstallment)
+    const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('新增'))!.trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    fillOnePeriodForm(dialog)
+    for (const [id, value] of [['card', '101'], ['category', '301']]) {
+      const select = dialog.querySelector<HTMLSelectElement>(`#credit-card-transaction-${id}`)!
+      expect(select.options).toHaveLength(102)
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ cardId: 101, categoryId: 301 }), expect.any(String))
+    wrapper.unmount()
+  })
+
   it('分類選項載入失敗仍可建立未分類刷卡並提供重試', async () => {
     const create = vi.spyOn(api.installments, 'create').mockResolvedValue(onePeriodInstallment)
     const { wrapper, dialog } = await (async () => {
       mockPageData()
-      vi.spyOn(api.categories, 'list').mockRejectedValueOnce(new ApiError({ status: 500, userMessage: '分類暫時無法載入' })).mockResolvedValue({ items: categories, total: 3, page: 1, pageSize: 100 })
+      vi.mocked(api.categories.all).mockRejectedValueOnce(new ApiError({ status: 500, userMessage: '分類暫時無法載入' }))
       const mounted = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
       await flushPromises()
       await mounted.findAll('button').find(button => button.text().includes('新增'))!.trigger('click')
@@ -326,6 +351,7 @@ describe('信用卡交易表單', () => {
       return { wrapper: mounted, dialog: document.body.querySelector('[role="dialog"]') as HTMLElement }
     })()
     expect(dialog.textContent).toContain('分類暫時無法載入，仍可儲存為未分類')
+    expect([...dialog.querySelectorAll('button')].some(button => button.textContent?.trim() === '重試分類選項')).toBe(true)
     expect(dialog.querySelector<HTMLSelectElement>('#credit-card-transaction-category')!.disabled).toBe(true)
     fillOnePeriodForm(dialog)
     dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()

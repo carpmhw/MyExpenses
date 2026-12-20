@@ -28,13 +28,14 @@ const templates = useAsyncQuery({
 // 編輯範本需要的參照清單；失敗時仍可瀏覽與刪除範本，只有編輯需重試。
 const references = useAsyncQuery({
   key: () => ['template-references'],
+  /** 只有三組選項都取齊後才允許判斷範本參照是否有效。 */
   query: async ({ signal }) => {
     const [categories, paymentMethods, creditCards] = await Promise.all([
-      api.categories.list({ pageSize: 999 }, { signal }),
-      api.paymentMethods.list({ pageSize: 999 }, { signal }),
-      api.creditCards.list({ pageSize: 100 }, { signal }),
+      api.categories.all({ signal }),
+      api.paymentMethods.all({ signal }),
+      api.creditCards.all({ signal }),
     ])
-    return { categories: categories.items, paymentMethods: paymentMethods.items, creditCards: creditCards.items }
+    return { categories, paymentMethods, creditCards }
   },
 })
 

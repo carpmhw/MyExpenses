@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
-import { ApiError, api } from '../../src/api'
+import { ApiError, RequestCancelledError, api } from '../../src/api'
 import ExpensesPage from '../../src/pages/expenses/index.vue'
 import InstallmentsPage from '../../src/pages/installments/index.vue'
 import TemplatesPage from '../../src/pages/templates/index.vue'
@@ -43,10 +43,10 @@ function mockApis(defaults: Promise<{ defaultBankAccountId: number | null; defau
     items: [], total: 0, page: 1, pageSize: 15,
     summary: { totalAmount: 0, totalIncome: 0, totalExpense: 0, count: 0, dailyAverage: 0, maxAmount: 0 },
   })
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [food, salary, transport], total: 3, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [cash], total: 1, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([food, salary, transport])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([cash])
   vi.spyOn(api.settings, 'getTransactionDefaults').mockReturnValue(defaults)
-  vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: [cardA, cardB], total: 2, page: 1, pageSize: 100 })
+  vi.spyOn(api.creditCards, 'all').mockResolvedValue([cardA, cardB])
   vi.spyOn(api.installments, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 15, summary: { totalCount: 0, activeCount: 0, dueAmount: 0, duePaymentCount: 0 } })
   vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
   return {
@@ -262,7 +262,7 @@ describe('transaction templates', () => {
 
   it('does not open a half-resolved draft when reference data fails', async () => {
     mockApis()
-    vi.spyOn(api.categories, 'list').mockRejectedValue(new Error('offline'))
+    vi.mocked(api.categories.all).mockRejectedValue(new Error('offline'))
     const { wrapper, router, toast } = await mountApp('/dashboard')
 
     await requestQuickEntry(router, 'Expense', template())
@@ -334,6 +334,201 @@ describe('transaction templates', () => {
     button('建立支出').click()
     await flush()
     expect(create.mock.calls[3][1]).not.toBe(keys[0])
+    wrapper.unmount()
+  })
+
+  it('選項失敗時不會因切換類型清掉原本相容的分類', async () => {
+    mockApis()
+    vi.mocked(api.creditCards.all).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    vi.spyOn(api.transactionTemplates, 'list').mockResolvedValue([template()])
+    const { wrapper } = await mountApp('/templates')
+    document.querySelector<HTMLButtonElement>('[aria-label="編輯 午餐"]')!.click()
+    await flush()
+    const radio = top().querySelector<HTMLInputElement>('input[value="CreditCard"]')!
+    radio.click()
+    await flush()
+    button('重試').click()
+    await flush()
+    radio.click()
+    await flush()
+    expect(radio.checked).toBe(true)
+    expect(field('template-category').value).toBe('3')
+    wrapper.unmount()
+  })
+
+  it('初次載入中開啟再取消手動新增，仍能套用有效的範本卡片', async () => {
+    mockApis()
+    const initial = deferred<typeof cardA[]>()
+    vi.mocked(api.creditCards.all).mockReturnValueOnce(initial.promise)
+      .mockImplementationOnce(async context => {
+        await initial.promise
+        if (context?.signal?.aborted) throw new RequestCancelledError()
+        return [cardA]
+      })
+    const { wrapper, router } = await mountApp('/installments')
+    await requestQuickEntry(router, 'creditCard')
+    await flush()
+    button('取消').click()
+    await flush()
+    initial.resolve([cardA])
+    await flush()
+    await requestQuickEntry(router, 'creditCard', template({ kind: 'CreditCard', cardId: 5, periods: 3, paymentMethodId: null }))
+    await flush()
+    expect(field('credit-card-transaction-card').value).toBe('5')
+    wrapper.unmount()
+  })
+
+  it('信用卡重試仍在載入時不會將末頁卡片誤報為失效', async () => {
+    mockApis()
+    const retry = deferred<typeof cardA[]>()
+    vi.mocked(api.creditCards.all).mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(retry.promise)
+    const { wrapper, router } = await mountApp('/installments')
+    button('重試信用卡選項', document.body).click()
+    const source = template({ kind: 'CreditCard', cardId: 5, periods: 3, paymentMethodId: null })
+    await requestQuickEntry(router, 'creditCard', source)
+    await flush()
+    expect(dialogs()).toHaveLength(0)
+    retry.resolve([cardA])
+    await flush()
+    expect(top().textContent).not.toContain('信用卡已失效')
+    expect(field<HTMLSelectElement>('credit-card-transaction-card').value).toBe('5')
+    wrapper.unmount()
+  })
+
+  /** 保留有效的範本參照，讓測試只改變當次分類選項的載入結果。 */
+  async function openUnconfirmedCard() {
+    const { createCard, createTemplate } = mockApis()
+    const categories = vi.mocked(api.categories.all).mockRejectedValueOnce(new Error('offline'))
+    const { wrapper, router } = await mountApp('/dashboard')
+    const source = template({
+      kind: 'CreditCard', cardId: 5, periods: 3, paymentMethodId: null, notes: null,
+      references: { category: 'Valid', paymentMethod: 'Unset', card: 'Valid' },
+    })
+    await requestQuickEntry(router, 'creditCard', source)
+    await flush()
+    return { wrapper, source, createCard, createTemplate, categories }
+  }
+
+  it('blocks saving and copying a card template when its category cannot be confirmed', async () => {
+    const { wrapper, createCard, createTemplate } = await openUnconfirmedCard()
+    createCard.mockRejectedValue(new Error('unexpected write'))
+    const save = button('儲存')
+    const copy = button('另存為範本')
+    save.click()
+    await flush()
+    top().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    copy.click()
+    await flush()
+    expect(createCard).not.toHaveBeenCalled()
+    expect(createTemplate).not.toHaveBeenCalled()
+    expect(dialogs()).toHaveLength(1)
+    expect(save.disabled).toBe(true)
+    expect(copy.disabled).toBe(true)
+    expect(top().textContent).toContain('分類尚未確認')
+    expect(top().textContent).not.toContain('仍可儲存為未分類')
+    expect(top().textContent).not.toContain('分類已失效')
+    wrapper.unmount()
+  })
+
+  it('restores the confirmed category on retry while keeping manual edits and the original command on replay', async () => {
+    const { wrapper, createCard } = await openUnconfirmedCard()
+    createCard.mockRejectedValueOnce(new Error('network interrupted')).mockResolvedValue({} as never)
+    fill('credit-card-transaction-description', '補登')
+    fill('credit-card-transaction-total-amount', '225')
+    fill('credit-card-transaction-card', '6')
+    button('重試分類選項').click()
+    await flush()
+    expect(field<HTMLSelectElement>('credit-card-transaction-category').value).toBe('3')
+    expect(top().textContent).not.toContain('分類尚未確認')
+    button('儲存').click()
+    await flush()
+    button('儲存').click()
+    await flush()
+    expect(createCard).toHaveBeenCalledTimes(2)
+    expect(createCard.mock.calls[0]).toEqual([{
+      transactionId: null, cardId: 6, totalAmount: 225, periods: 3, purchaseDate: today, description: '補登', categoryId: 3,
+    }, expect.any(String)])
+    expect(createCard.mock.calls[1]).toEqual(createCard.mock.calls[0])
+    wrapper.unmount()
+  })
+
+  it('requires a new selection if the confirmed category is no longer an expense', async () => {
+    const { wrapper, createCard, categories } = await openUnconfirmedCard()
+    categories.mockResolvedValueOnce([food, { ...transport, type: 'Income' }])
+    button('重試分類選項').click()
+    await flush()
+    expect(top().textContent).toContain('分類已失效')
+    expect(button('另存為範本').disabled).toBe(true)
+    expect(button('儲存').disabled).toBe(true)
+    fill('credit-card-transaction-category', '1')
+    await flush()
+    expect(top().textContent).not.toContain('分類已失效')
+    createCard.mockResolvedValue({} as never)
+    button('儲存').click()
+    await flush()
+    expect(createCard.mock.calls[0][0]).toMatchObject({ categoryId: 1 })
+    wrapper.unmount()
+  })
+
+  it('allows clearing the category without waiting for a retry', async () => {
+    const { wrapper, createCard, categories } = await openUnconfirmedCard()
+    createCard.mockResolvedValue({} as never)
+    button('改為未分類').click()
+    await flush()
+    expect(top().textContent).toContain('仍可儲存為未分類')
+    expect(button('另存為範本').disabled).toBe(false)
+    button('儲存').click()
+    await flush()
+    expect(categories).toHaveBeenCalledTimes(1)
+    expect(createCard).toHaveBeenCalledTimes(1)
+    expect(createCard.mock.calls[0][0]).not.toHaveProperty('categoryId')
+    wrapper.unmount()
+  })
+
+  it('keeps an explicit clear when a late category retry resolves between submission and replay', async () => {
+    const { wrapper, createCard, categories, source } = await openUnconfirmedCard()
+    const pending = deferred<Awaited<ReturnType<typeof api.categories.all>>>()
+    categories.mockReturnValueOnce(pending.promise)
+    createCard.mockRejectedValueOnce(new Error('network interrupted')).mockResolvedValue({} as never)
+    button('重試分類選項').click()
+    await flush()
+    expect(button('儲存').disabled).toBe(true)
+    expect(button('另存為範本').disabled).toBe(true)
+    top().querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(createCard).not.toHaveBeenCalled()
+    button('改為未分類').click()
+    await flush()
+    button('儲存').click()
+    await flush()
+    expect(createCard).toHaveBeenCalledTimes(1)
+    expect(createCard.mock.calls[0][0]).not.toHaveProperty('categoryId')
+    pending.resolve([transport])
+    await flush()
+    expect(field<HTMLSelectElement>('credit-card-transaction-category').value).toBe('')
+    expect(source.categoryId).toBe(3)
+    button('儲存').click()
+    await flush()
+    expect(createCard.mock.calls[1]).toEqual(createCard.mock.calls[0])
+    wrapper.unmount()
+  })
+
+  it('submits a card template without a category even if category loading fails', async () => {
+    const { createCard } = mockApis()
+    createCard.mockResolvedValue({} as never)
+    vi.mocked(api.categories.all).mockRejectedValueOnce(new Error('offline'))
+    const { wrapper, router } = await mountApp('/dashboard')
+    await requestQuickEntry(router, 'creditCard', template({
+      kind: 'CreditCard', cardId: 5, categoryId: null, periods: 3, paymentMethodId: null, notes: null,
+      references: { category: 'Unset', paymentMethod: 'Unset', card: 'Valid' },
+    }))
+    await flush()
+    expect(top().textContent).toContain('仍可儲存為未分類')
+    button('儲存').click()
+    await flush()
+    expect(createCard).toHaveBeenCalledTimes(1)
+    expect(createCard.mock.calls[0][0]).not.toHaveProperty('categoryId')
     wrapper.unmount()
   })
 

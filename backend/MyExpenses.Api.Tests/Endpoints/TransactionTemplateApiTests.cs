@@ -29,6 +29,93 @@ public sealed class TransactionTemplateApiTests
     // 種子資料固定 ID：支出類別 1、收入類別 2、現金 1、卡片 1 與 2。
     private static readonly object ExpenseTemplate = new { name = "午餐", kind = "Expense", amount = 150.5m, categoryId = 1, paymentMethodId = 1, description = "午餐", notes = "便當" };
 
+    [Theory]
+    [InlineData(1, false, false)]
+    [InlineData(2, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(1, false, true)]
+    public async Task CategoryType_RejectsPostedReferencesButAllowsRename(int id, bool deleted, bool card)
+    {
+        await using var test = await CreateTestAsync();
+        var client = OwnerClient(test.App);
+        await using (var db = CreateDb(test.Connection))
+        {
+            if (card)
+                db.Installments.Add(new Installment { CategoryId = id, CardId = 1, Periods = 1, TotalAmount = 100, PerPeriod = 100, PurchaseDate = new(2026, 12, 1) });
+            else
+                db.Transactions.Add(new Transaction
+                {
+                    CategoryId = id, Type = id == 1 ? TransactionType.Expense : TransactionType.Income,
+                    Amount = 100, Date = new(2026, 12, 1), DeletedAt = deleted ? DateTime.UtcNow : null
+                });
+            await db.SaveChangesAsync();
+        }
+        var path = $"/api/categories/{id}";
+        var before = await client.GetStringAsync(path);
+        var financial = await DumpFinancialAsync(test.Connection);
+        var edit = new { name = "改名", type = id == 1 ? "Income" : "Expense", icon = "Car", color = "#123456", sortOrder = 42 };
+
+        var response = await client.PutAsJsonAsync(path, edit);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("category_type_in_use", body.GetProperty("code").GetString());
+        Assert.Contains("類型", body.GetProperty("error").GetString());
+        Assert.Equal(before, await client.GetStringAsync(path));
+        var rename = await client.PutAsJsonAsync(path, edit with { type = id == 1 ? "Expense" : "Income" });
+        Assert.Equal(HttpStatusCode.OK, rename.StatusCode);
+        Assert.Equal("改名", (await client.GetFromJsonAsync<JsonElement>(path)).GetProperty("name").GetString());
+        Assert.Equal(financial, await DumpFinancialAsync(test.Connection));
+    }
+
+    [Fact]
+    public async Task CategoryCreate_OnlyPersistsCategoryFields()
+    {
+        await using var test = await CreateTestAsync();
+        var client = OwnerClient(test.App);
+        var before = await DumpFinancialAsync(test.Connection);
+        var response = await client.PostAsJsonAsync("/api/categories", new
+        {
+            name = "午餐", type = "Expense",
+            transactions = new[] { new { amount = 80, type = "Expense", date = "2026-12-01" } }
+        });
+        Assert.Equal(before, await DumpFinancialAsync(test.Connection));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task CategoryType_RestoreDefaultsCannotChangePostedType()
+    {
+        await using var test = await CreateTestAsync();
+        var client = OwnerClient(test.App);
+        await using var db = CreateDb(test.Connection);
+        (await db.Categories.SingleAsync(c => c.Id == 1)).SystemCode = "salary";
+        db.Transactions.Add(new Transaction { CategoryId = 1, Type = TransactionType.Expense, Amount = 100, Date = new(2026, 12, 1) });
+        await db.SaveChangesAsync();
+        var before = await client.GetStringAsync("/api/categories?all=true");
+
+        var response = await client.PostAsync("/api/categories/restore-defaults", null);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(before, await client.GetStringAsync("/api/categories?all=true"));
+    }
+
+    [Fact]
+    public async Task CategoryType_AllowsUnusedAndTemplateOnlyChangesAndInvalidatesTemplate()
+    {
+        await using var test = await CreateTestAsync();
+        var client = OwnerClient(test.App);
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/api/transaction-templates", ExpenseTemplate)).StatusCode);
+        foreach (var id in new[] { 1, 3 })
+        {
+            var path = $"/api/categories/{id}";
+            var response = await client.PutAsJsonAsync(path, new { name = "收入分類", type = "Income" });
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("Income", (await client.GetFromJsonAsync<JsonElement>(path)).GetProperty("type").GetString());
+        }
+        Assert.Equal("Invalid", Assert.Single(await ListAsync(client)).GetProperty("references").GetProperty("category").GetString());
+    }
+
     /// <summary>驗證 owner 新增後，另一個登入 session 與重啟後的 host 都讀到相同範本，且另存不建立交易。</summary>
     [Fact]
     public async Task Templates_PersistAcrossSessionsAndHostRestartWithoutCreatingTransactions()
@@ -96,8 +183,10 @@ public sealed class TransactionTemplateApiTests
     /// <summary>
     /// 驗證範本不阻止參照刪除；刪除後新增的資料取得新 ID，範本仍保留原 ID 並標示失效，不會誤指向新資料。
     /// </summary>
-    [Fact]
-    public async Task Templates_DeletedReferencesStayInvalidAndAreNeverRepointed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Templates_DeletedReferencesStayInvalidAndAreNeverRepointed(bool sendOldId)
     {
         await using var test = await CreateTestAsync();
         var client = OwnerClient(test.App);
@@ -107,20 +196,34 @@ public sealed class TransactionTemplateApiTests
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/credit-cards/2")).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/categories/3")).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/api/payment-methods/2")).StatusCode);
-        await using (var db = CreateDb(test.Connection))
+        var replacements = new (string Path, int OldId, object Body)[]
         {
-            db.CreditCards.Add(new CreditCard { BankName = "新卡", LastFourDigits = "9999" });
-            db.Categories.Add(new Category { Name = "新類別", Type = CategoryType.Expense });
-            db.PaymentMethods.Add(new PaymentMethod { Name = "新方式" });
-            await db.SaveChangesAsync();
-            Assert.DoesNotContain(2, await db.CreditCards.Select(item => item.Id).ToListAsync());
-            Assert.DoesNotContain(3, await db.Categories.Select(item => item.Id).ToListAsync());
-            Assert.DoesNotContain(2, await db.PaymentMethods.Select(item => item.Id).ToListAsync());
+            ("/api/credit-cards", 2, new { bankName = "B", lastFourDigits = "2345", statementDay = 15, dueDay = 23 }),
+            ("/api/categories", 3, new { name = "娛樂", type = "Expense" }),
+            ("/api/payment-methods", 2, new { name = "轉帳" })
+        };
+        var newIds = new List<int>();
+        foreach (var (path, oldId, body) in replacements)
+        {
+            var payload = JsonSerializer.SerializeToNode(body)!.AsObject();
+            if (sendOldId) payload["id"] = oldId;
+            var response = await client.PostAsJsonAsync(path, payload);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var newId = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+            Assert.Equal($"{path}/{newId}", response.Headers.Location?.OriginalString);
+            Assert.Equal(newId, (await client.GetFromJsonAsync<JsonElement>($"{path}/{newId}")).GetProperty("id").GetInt32());
+            newIds.Add(newId);
         }
+        Assert.Equal(new[] { 3, 4, 3 }, newIds);
+        foreach (var (path, oldId, _) in replacements)
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"{path}/{oldId}")).StatusCode);
 
         var templates = await ListAsync(client);
         var credit = templates.Single(item => item.GetProperty("name").GetString() == "刷卡");
         var ordinary = templates.Single(item => item.GetProperty("name").GetString() == "一般");
+        Assert.Equal(3, credit.GetProperty("categoryId").GetInt32());
+        Assert.Equal(3, ordinary.GetProperty("categoryId").GetInt32());
+        Assert.Equal(2, ordinary.GetProperty("paymentMethodId").GetInt32());
         Assert.Equal((2, "Invalid", "Invalid"), (credit.GetProperty("cardId").GetInt32(), credit.GetProperty("references").GetProperty("card").GetString(), credit.GetProperty("references").GetProperty("category").GetString()));
         Assert.Equal(("Invalid", "Invalid"), (ordinary.GetProperty("references").GetProperty("category").GetString(), ordinary.GetProperty("references").GetProperty("paymentMethod").GetString()));
     }

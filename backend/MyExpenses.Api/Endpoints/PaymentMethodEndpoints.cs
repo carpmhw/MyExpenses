@@ -7,6 +7,7 @@ namespace MyExpenses.Api.Endpoints;
 
 public static class PaymentMethodEndpoints
 {
+    /// <summary>新增支付方式由 SQLite 配號，避免已失效的範本參照重新指向新資料。</summary>
     public static void MapPaymentMethodEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/payment-methods");
@@ -40,6 +41,7 @@ public static class PaymentMethodEndpoints
 
         group.MapPost("/", async (PaymentMethod pm, AppDbContext db) =>
         {
+            pm.Id = 0;
             db.PaymentMethods.Add(pm);
             await db.SaveChangesAsync();
             return Results.Created($"/api/payment-methods/{pm.Id}", pm);

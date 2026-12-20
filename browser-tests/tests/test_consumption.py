@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Page, Route, expect
 
-from tests.conftest import route_json
+from tests.conftest import route_json, route_reference_options
 
 
 PERIOD = "startDate=2026-12-01&endDate=2026-12-31"
@@ -24,6 +24,8 @@ class FakeConsumptionApi:
     """以記憶體資料模擬 /api/consumption、補分類與原始紀錄，讓分頁、分類與失敗都依同一份狀態回應。"""
 
     def __init__(self, ordinary: list[dict], credit: list[dict]) -> None:
+        """讓各案例獨立設定可選分類，避免大量選項影響其他案例。"""
+        self.categories = CATEGORIES.copy()
         self.ordinary = ordinary
         self.credit = credit
         self.fail_next_consumption = 0
@@ -31,7 +33,8 @@ class FakeConsumptionApi:
         self.category_updates: list[tuple[int, int | None]] = []
 
     def category_name(self, category_id: int | None) -> str | None:
-        return next((item["name"] for item in CATEGORIES if item["id"] == category_id), None)
+        """明細與篩選選項須使用同一份分類。"""
+        return next((item["name"] for item in self.categories if item["id"] == category_id), None)
 
     def item(self, source: str, row: dict) -> dict:
         return {
@@ -76,13 +79,14 @@ class FakeConsumptionApi:
         })
 
     def handle(self, route: Route) -> None:
+        """共用篩選與原始紀錄的分類資料，其餘請求交回預設替身。"""
         request = route.request
         path = urlparse(request.url).path
         query = parse_qs(urlparse(request.url).query)
         if path == "/api/consumption":
             self.consumption(route, query)
         elif path == "/api/categories":
-            route_json(route, {"items": CATEGORIES, "total": len(CATEGORIES), "page": 1, "pageSize": 100})
+            route_reference_options(route, self.categories)
         elif match := re.fullmatch(r"/api/installments/(\d+)/category", path):
             row = next(row for row in self.credit if row["id"] == int(match.group(1)))
             row["categoryId"] = json.loads(request.post_data or "{}")["categoryId"]
@@ -92,7 +96,7 @@ class FakeConsumptionApi:
             route_json(route, self.installment(next(row for row in self.credit if row["id"] == int(match.group(1)))))
         elif match := re.fullmatch(r"/api/transactions/(\d+)", path):
             row = next(row for row in self.ordinary if row["id"] == int(match.group(1)))
-            category = next(item for item in CATEGORIES if item["id"] == row["categoryId"])
+            category = next(item for item in self.categories if item["id"] == row["categoryId"])
             route_json(route, {"id": row["id"], "type": "Expense", "amount": row["amount"], "date": row["date"], "description": row["description"], "notes": None, "categoryId": row["categoryId"], "paymentMethodId": None, "createdAt": "2026-12-01T00:00:00Z", "category": category, "paymentMethod": None})
         else:
             route.fallback()
@@ -115,6 +119,23 @@ def install(page: Page, ordinary: list[dict], credit: list[dict]) -> FakeConsump
 
 def day(index: int) -> str:
     return f"2026-12-{(index % 28) + 1:02d}"
+
+
+def test_consumption_filter_after_first_hundred_categories(mocked_page: Page) -> None:
+    """同排序值的第 101 個分類必須能實際篩選，摘要也要反映條件。"""
+    fake = install(mocked_page, [
+        {"id": 1, "date": day(1), "amount": 100, "description": "早餐", "categoryId": 1},
+        {"id": 2, "date": day(2), "amount": 300, "description": "車票", "categoryId": 101},
+    ], [])
+    fake.categories = [{**CATEGORIES[0], "id": i, "name": f"支出{i}"} for i in range(1, 102)]
+    mocked_page.goto(f"/consumption?{PERIOD}")
+    summary = mocked_page.get_by_test_id("consumption-summary")
+    expect(summary).to_contain_text("NT$ 400")
+    category = mocked_page.locator("#consumption-category")
+    expect(category.get_by_role("option", name="支出101", exact=True)).to_have_count(1)
+    category.select_option(label="支出101")
+    expect(summary).to_contain_text("NT$ 300")
+    assert fake.consumption_queries[-1]["categoryId"] == ["101"]
 
 
 def test_consumption_trace_same_ids_and_back_restores_conditions_and_page(mocked_page: Page) -> None:

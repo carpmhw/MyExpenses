@@ -26,8 +26,8 @@ async function flush(): Promise<void> {
 /** 種入各目的頁需要的列表與參考資料回應。 */
 function mockApis() {
   const list = vi.spyOn(api.transactions, 'list').mockResolvedValue(emptyTransactions)
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [food, salary], total: 2, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([food, salary])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([])
   vi.spyOn(api.settings, 'getTransactionDefaults').mockResolvedValue({ defaultBankAccountId: null, defaultCreditCardId: null })
   vi.spyOn(api.bankAccounts, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100, baseCurrency: 'TWD', totalBalanceInBaseCurrency: 0, exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true })
   vi.spyOn(api.withdrawals, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 15, summary: { count: 0, totalAmount: 0, averageAmount: 0, maxAmount: 0, baseCurrency: 'TWD', exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true, totalAmountInBaseCurrency: 0 } })

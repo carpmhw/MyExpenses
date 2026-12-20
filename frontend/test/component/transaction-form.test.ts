@@ -23,26 +23,17 @@ const transactionResponse = {
   summary: { totalAmount: 0, totalIncome: 0, totalExpense: 0, count: 0, dailyAverage: 0, maxAmount: 0 },
 }
 
+/** 使用與全量選項端點一致的陣列，保留交易列表分頁。 */
 function mockReferenceData(): void {
   vi.spyOn(api.transactions, 'list').mockResolvedValue(transactionResponse)
-  vi.spyOn(api.categories, 'list').mockResolvedValue({
-    items: [
+  vi.spyOn(api.categories, 'all').mockResolvedValue([
       { id: 1, name: '餐飲', type: 'Expense', icon: 'utensils', color: '#2563eb', sortOrder: 1 },
       { id: 2, name: '薪資', type: 'Income', icon: 'wallet', color: '#16a34a', sortOrder: 2 },
-    ],
-    total: 2,
-    page: 1,
-    pageSize: 999,
-  })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({
-    items: [
+  ])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([
       { id: 10, name: '信用卡', systemCode: 'credit-card', icon: 'credit-card', sortOrder: 1, color: '#2563eb' },
       { id: 11, name: '現金', systemCode: 'cash', icon: 'banknote', sortOrder: 2, color: '#16a34a' },
-    ],
-    total: 2,
-    page: 1,
-    pageSize: 999,
-  })
+  ])
   vi.spyOn(api.creditCards, 'list').mockResolvedValue({
     items: [{
       id: 7,
@@ -410,18 +401,13 @@ describe('transaction form interaction contract', () => {
   it('disables submit and exposes retry when category reference data fails', async () => {
     let categories: ReturnType<typeof vi.spyOn> | undefined
     await openTransactionForm(() => {
-      categories = vi.spyOn(api.categories, 'list').mockRejectedValueOnce(new Error('categories unavailable'))
+      categories = vi.spyOn(api.categories, 'all').mockRejectedValueOnce(new Error('categories unavailable'))
     })
 
     const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement
     expect(dialog.textContent).toContain('分類或支付方式資料載入失敗')
     expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
-    categories!.mockResolvedValueOnce({
-      items: [{ id: 1, name: '餐飲', type: 'Expense', icon: 'utensils', color: '#2563eb', sortOrder: 1 }],
-      total: 1,
-      page: 1,
-      pageSize: 999,
-    })
+    categories!.mockResolvedValueOnce([{ id: 1, name: '餐飲', type: 'Expense', icon: 'utensils', color: '#2563eb', sortOrder: 1 }])
     Array.from(dialog.querySelectorAll('button')).find(button => button.textContent?.trim() === '重試')?.click()
     await flushPromises()
     expect(dialog.textContent).not.toContain('分類或支付方式資料載入失敗')
@@ -429,7 +415,7 @@ describe('transaction form interaction contract', () => {
 
   it('disables submit and exposes retry when payment-method reference data fails', async () => {
     await openTransactionForm(() => {
-      vi.spyOn(api.paymentMethods, 'list').mockRejectedValueOnce(new Error('payment methods unavailable'))
+      vi.spyOn(api.paymentMethods, 'all').mockRejectedValueOnce(new Error('payment methods unavailable'))
     })
 
     const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement

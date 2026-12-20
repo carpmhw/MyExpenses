@@ -129,7 +129,7 @@ async function fetchCategories(): Promise<void> {
   categoriesLoading.value = true
   categoriesError.value = null
   try {
-    categories.value = (await api.categories.list({ pageSize: 999 })).items
+    categories.value = await api.categories.all()
   } catch (error) {
     if (!isRequestCancelled(error)) categoriesError.value = error instanceof ApiError ? error.userMessage : '分類選項載入失敗，請重試。'
   } finally {

@@ -127,7 +127,7 @@ function handleSubmit(): void {
           :key="kind"
           class="grid min-h-11 cursor-pointer py-1 rounded-md text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-focus-ring"
         >
-          <input v-model="form.kind" type="radio" name="template-kind" class="sr-only" :value="kind" :disabled="submitting" />
+          <input v-model="form.kind" type="radio" name="template-kind" class="sr-only" :value="kind" :disabled="submitting || !referencesReady" />
           <span
             class="grid place-items-center rounded-md transition-colors"
             :class="form.kind === kind ? 'bg-bg-active font-medium text-text-primary shadow-sm' : 'text-text-secondary'"

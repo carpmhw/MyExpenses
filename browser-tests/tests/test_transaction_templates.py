@@ -3,12 +3,12 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import Page, Route, expect
 
-from tests.conftest import route_json
+from tests.conftest import route_json, route_reference_options
 from tests.test_mobile_finance_layout import assert_no_horizontal_overflow
 
 FOOD = {"id": 1, "name": "餐飲", "type": "Expense", "icon": "", "color": "", "sortOrder": 1}
@@ -30,8 +30,10 @@ def card_template() -> dict[str, Any]:
 def install_template_api(page: Page) -> dict[str, list[Any]]:
     """有狀態的假 API：範本可新增與列出，並記錄每一次交易與刷卡寫入（含冪等鍵）。"""
     state: dict[str, list[Any]] = {"templates": [card_template()], "transactions": [], "installments": [], "template_posts": []}
+    state.update(categories=[FOOD, TRANSPORT], methods=[CASH], cards=[CARD])
 
     def handle(route: Route) -> None:
+        """讓範本、交易表單及寫入紀錄共用同一組測試資料。"""
         request = route.request
         path = urlparse(request.url).path
         if path.endswith("/transaction-templates"):
@@ -54,19 +56,113 @@ def install_template_api(page: Page) -> dict[str, list[Any]]:
             route_json(route, {"installment": {"id": 200}}, 201)
             return
         if path.endswith("/categories"):
-            route_json(route, {"items": [FOOD, TRANSPORT], "total": 2, "page": 1, "pageSize": 999})
+            route_reference_options(route, state["categories"])
             return
         if path.endswith("/payment-methods"):
-            route_json(route, {"items": [CASH], "total": 1, "page": 1, "pageSize": 999})
+            route_reference_options(route, state["methods"])
             return
         if path.endswith("/credit-cards"):
-            route_json(route, {"items": [CARD], "total": 1, "page": 1, "pageSize": 100})
+            route_reference_options(route, state["cards"])
             return
         route.fallback()
 
     for pattern in ("**/api/transaction-templates**", "**/api/transactions**", "**/api/installments", "**/api/categories**", "**/api/payment-methods**", "**/api/credit-cards**"):
         page.route(pattern, handle)
     return state
+
+
+def test_card_template_requires_category_confirmation_before_write(mocked_page: Page) -> None:
+    """分類無法核對時連鍵盤送出也不得寫入；重試只恢復分類，保留手動修改。"""
+    state = install_template_api(mocked_page)
+    mocked_page.goto("/templates")
+    apply = mocked_page.get_by_role("button", name="套用 手機分期")
+    expect(apply).to_be_visible()
+    mocked_page.route("**/api/categories**", lambda route: route_json(route, {"title": "暫時無法載入"}, 503), times=1)
+    apply.click()
+    dialog = mocked_page.get_by_role("dialog", name="新增信用卡交易")
+    retry = dialog.get_by_role("button", name="重試分類選項")
+    expect(retry).to_be_visible()
+    save = dialog.get_by_role("button", name="儲存", exact=True)
+    expect(save).to_be_disabled()
+    expect(dialog.get_by_role("button", name="另存為範本")).to_be_disabled()
+    expect(dialog).not_to_contain_text("失效")
+    dialog.get_by_label("期數").fill("6")
+    dialog.get_by_label("期數").press("Enter")
+    expect(retry).to_be_visible()
+    assert not state["installments"] and not state["template_posts"]
+
+    retry.click()
+    category = dialog.get_by_label("支出分類")
+    expect(category).to_be_visible()
+    expect(category).to_have_value("1")
+    expect(category.locator("option:checked")).to_have_text("餐飲")
+    expect(dialog.get_by_label("期數")).to_have_value("6")
+    expect(save).to_be_enabled()
+    assert not state["installments"] and not state["template_posts"]
+    save.click()
+    expect(dialog).to_be_hidden()
+    assert [(item["body"]["categoryId"], item["body"]["periods"]) for item in state["installments"]] == [(1, 6)]
+    assert not state["template_posts"]
+
+
+def test_card_template_last_page_failure_retry_and_submit(mocked_page: Page) -> None:
+    """第二頁中斷時不誤判卡片失效；重試後編輯與套用都能找到最後一張卡。"""
+    state = install_template_api(mocked_page)
+    state["cards"] = [{**CARD, "id": i, "bankName": f"銀行{i}"} for i in range(1, 102)]
+    state["templates"][0]["cardId"] = 101
+    fail_second = True
+    queries = []
+
+    def card_page(route: Route) -> None:
+        """依請求頁碼提供同一建立時間的卡片，讓缺頁與重複取頁可被察覺。"""
+        query = parse_qs(urlparse(route.request.url).query)
+        queries.append(query)
+        if query.get("page") == ["2"] and fail_second:
+            route_json(route, {"title": "暫時無法載入"}, 503)
+            return
+        route.fallback()
+
+    mocked_page.route("**/api/credit-cards**", card_page)
+    mocked_page.goto("/templates")
+    mocked_page.get_by_role("button", name="編輯 手機分期").click()
+    editor = mocked_page.get_by_role("dialog", name="編輯範本")
+    expect(editor).to_contain_text("載入失敗")
+    assert queries[:2] == [{"page": ["1"], "pageSize": ["100"]}, {"page": ["2"], "pageSize": ["100"]}]
+    expect(editor).not_to_contain_text("失效")
+    fail_second = False
+    editor.get_by_role("button", name="重試").click()
+    card = editor.get_by_label("信用卡")
+    expect(card).to_have_value("101")
+    expect(card.locator("option:checked")).to_contain_text("銀行101")
+    expect(editor).not_to_contain_text("失效")
+    editor.get_by_role("button", name="取消").click()
+    mocked_page.get_by_role("button", name="套用 手機分期").click()
+    dialog = mocked_page.get_by_role("dialog", name="新增信用卡交易")
+    expect(dialog.get_by_label("信用卡")).to_have_value("101")
+    expect(dialog).not_to_contain_text("失效")
+    dialog.get_by_role("button", name="儲存", exact=True).click()
+    expect(dialog).to_be_hidden()
+    assert [item["body"]["cardId"] for item in state["installments"]] == [101]
+
+
+def test_ordinary_template_last_category_and_payment_submit(mocked_page: Page) -> None:
+    """一般交易範本的分類和支付方式都在第一百筆之後，送出時不能被預設值取代。"""
+    state = install_template_api(mocked_page)
+    state["templates"] = [{
+        **card_template(), "name": "通勤", "kind": "Expense", "categoryId": 101, "paymentMethodId": 201,
+        "cardId": None, "periods": None, "references": {"category": "Valid", "paymentMethod": "Valid", "card": "Unset"},
+    }]
+    state["categories"] = [{**FOOD, "id": i, "name": f"類別{i}"} for i in range(1, 102)]
+    state["methods"] = [{**CASH, "id": i, "name": f"支付{i}", "systemCode": None} for i in range(101, 202)]
+    mocked_page.goto("/templates")
+    mocked_page.get_by_role("button", name="套用 通勤").click()
+    dialog = mocked_page.get_by_role("dialog", name="新增交易")
+    expect(dialog.locator("#transaction-category option:checked")).to_have_text("類別101")
+    expect(dialog.get_by_label("支付方式", exact=True).locator("option:checked")).to_have_text("支付201")
+    expect(dialog).not_to_contain_text("失效")
+    dialog.get_by_role("button", name="建立支出").click()
+    expect(dialog).to_be_hidden()
+    assert [(item["body"]["categoryId"], item["body"]["paymentMethodId"]) for item in state["transactions"]] == [(101, 201)]
 
 
 def test_desktop_save_apply_edit_cancel_and_submit_ordinary_template(mocked_page: Page) -> None:

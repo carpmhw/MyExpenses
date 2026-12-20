@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.conftest import route_reference_options
+
 
 PAGE_SIZE = 15
 TOTAL = 40
@@ -72,12 +74,13 @@ def install_transaction_routes(page: Page, *, long_values: bool = False) -> list
         route_json(route, {"items": items, "total": TOTAL, "page": current_page, "pageSize": PAGE_SIZE, "summary": SUMMARY})
 
     def reference_data(route: Route) -> None:
+        """讓行動版交易表單使用與管理頁各自對應的回應格式。"""
         path = urlparse(route.request.url).path
         if path.endswith("/categories"):
-            route_json(route, {"items": CATEGORIES, "total": 2, "page": 1, "pageSize": 999})
+            route_reference_options(route, CATEGORIES)
             return
         if path.endswith("/payment-methods"):
-            route_json(route, {"items": [CASH], "total": 1, "page": 1, "pageSize": 999})
+            route_reference_options(route, [CASH])
             return
         route.fallback()
 

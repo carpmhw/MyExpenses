@@ -283,13 +283,12 @@ function getDefaultEndDate() {
   return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
-// 載入交易表單使用的分類選項並保留失敗狀態。
+/** 範本可能引用管理列表後續頁的分類，必須取齊再解析。 */
 async function fetchCategories() {
   categoriesLoading.value = true
   categoriesError.value = null
   try {
-    const result = await api.categories.list({ pageSize: 999 })
-    categories.value = result.items
+    categories.value = await api.categories.all()
   } catch (error) {
     categoriesError.value = error instanceof ApiError ? error.userMessage : '分類資料載入失敗，請重試。'
   } finally {
@@ -501,13 +500,12 @@ function toggleExpanded(id: number) {
   expandedIds.value = next
 }
 
-// 載入支付方式選項並保留可供表單重試的失敗狀態。
+/** 使用完整支付方式清單，避免套用範本時誤判參照已失效。 */
 async function fetchPaymentMethods() {
   paymentMethodsLoading.value = true
   paymentMethodsError.value = null
   try {
-    const result = await api.paymentMethods.list({ pageSize: 999 })
-    paymentMethods.value = result.items
+    paymentMethods.value = await api.paymentMethods.all()
   } catch (error) {
     paymentMethodsError.value = error instanceof ApiError ? error.userMessage : '支付方式資料載入失敗，請重試。'
   } finally {

@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Page, Route
@@ -31,6 +31,18 @@ def route_json(route: Route, payload: Any, status: int = 200) -> None:
     )
 
 
+def route_reference_options(route: Route, items: list[dict]) -> None:
+    """只有分類與支付方式支援全量陣列；分頁保留百筆上限，避免測試掩蓋選項截斷。"""
+    url = urlparse(route.request.url)
+    query = parse_qs(url.query)
+    if url.path.endswith(("/categories", "/payment-methods")) and query.get("all") == ["true"]:
+        route_json(route, items)
+        return
+    page = int(query.get("page", ["1"])[0])
+    size = min(100, int(query.get("pageSize", ["20"])[0]))
+    route_json(route, {"items": items[(page - 1) * size:page * size], "total": len(items), "page": page, "pageSize": size})
+
+
 # 建立認證成功時所有頁面共用的最小 API 回應。
 def _default_api_response(route: Route) -> None:
     """提供認證、參考資料與未設定偏好的共用 deterministic API 回應。"""
@@ -53,14 +65,8 @@ def _default_api_response(route: Route) -> None:
     if path.endswith("/settings/transaction-defaults"):
         route_json(route, {"defaultBankAccountId": None, "defaultCreditCardId": None})
         return
-    if path.endswith("/categories"):
-        route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 999})
-        return
-    if path.endswith("/payment-methods"):
-        route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 999})
-        return
-    if path.endswith("/credit-cards"):
-        route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 999})
+    if path.endswith(("/categories", "/payment-methods", "/credit-cards")):
+        route_reference_options(route, [])
         return
     if path.endswith("/transaction-templates") and request.method == "GET":
         route_json(route, [])

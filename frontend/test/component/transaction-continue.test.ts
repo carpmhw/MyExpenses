@@ -25,8 +25,8 @@ async function flush(): Promise<void> {
 /** 掛載交易頁並開啟一般新增表單。 */
 async function openNewForm() {
   const list = vi.spyOn(api.transactions, 'list').mockResolvedValue(emptyList)
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [food, transport, salary], total: 3, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [cash], total: 1, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([food, transport, salary])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([cash])
   const wrapper = mount(ExpensesPage, {
     attachTo: document.body,
     global: { plugins: [createTestRouter()], provide: { toast: { success: vi.fn(), error: vi.fn() } } },

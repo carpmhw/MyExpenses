@@ -36,6 +36,9 @@ MyExpenses 集中管理日常收支、信用卡交易、多幣別帳戶、股票
 
 ### 刷卡分類與消費查詢
 
+- **分類類型（Breaking）**：一般交易（含可還原的軟刪除交易）或信用卡消費已使用的分類，仍可改名或換圖示。若 `PUT /api/categories/{id}` 或 `POST /api/categories/restore-defaults` 會改變其收支類型，整次操作回 409（`code: category_type_in_use`），不儲存任何修改。只有範本引用時可變更類型，不相容的範本參照會標示失效。
+- **新增 ID（Breaking）**：`POST /api/categories`、`POST /api/payment-methods` 與 `POST /api/credit-cards` 忽略請求中的 `id`。請省略此欄位，改用 201 回應中的 `id` 與 `Location`。刪除後即使同名重建，舊範本仍保留失效的參照，須重新選擇或清除選填欄位。
+- **分類新增範圍**：新增分類僅保存分類本身的欄位，忽略 `transactions` 關聯內容。請透過交易 API 另行記帳。
 - **選填分類**：信用卡交易可指定一個支出類別，`POST /api/installments` 與 `PUT /api/installments/{id}` 接受選填的 `categoryId`；收入或不存在的類別回 400。新增時省略分類會維持原本的冪等雜湊，舊收據可照常回放；同一 `Idempotency-Key` 改帶不同分類回 409。一般 PUT 省略 `categoryId` 時保留原分類。
 - **補分類**：`PUT /api/installments/{id}/category` 的 body 必須包含 `categoryId`，整數代表設定、`null` 代表清除。這個路由只改分類，不重建時程、不動已繳期款或匯款結清關聯，超過 60 期的歷史刷卡也可使用。它只開放瀏覽器 owner，API token 即使有全部交易權限也會收到 403。
 - **歷史資料**：升級 migration（`AddInstallmentCategory`）只新增可為空的欄位，既有刷卡全部維持未分類。系統不會依描述或舊 composite 的關聯普通交易推測分類；已使用的類別不能刪除。

@@ -271,6 +271,9 @@ export function buildScheduleExecutionsQuery(params?: ScheduleExecutionQuery): s
 
 export const api = {
   categories: {
+    /** 交易選單需涵蓋所有分類，避免將分頁外的範本參照誤判為失效。 */
+    all: (context?: ApiRequestContext) =>
+      request<Category[]>('/categories?all=true', withRequestContext({}, context)),
     list: (params?: { page?: number; pageSize?: number }, context?: ApiRequestContext) => {
       const q = new URLSearchParams()
       if (params?.page) q.set('page', String(params.page))
@@ -400,6 +403,27 @@ export const api = {
   },
 
   creditCards: {
+    /** 卡片沒有全量端點；只在所有頁面一致且完整時才交給表單判斷參照。 */
+    async all(context?: ApiRequestContext): Promise<CreditCard[]> {
+      const cards = new Map<number, CreditCard>()
+      let total: number | undefined
+      for (let page = 1; ; page++) {
+        const result = await api.creditCards.list({ page, pageSize: 100 }, context)
+        if (context?.signal?.aborted) throw new RequestCancelledError()
+        total ??= result.total
+        const expected = Math.min(result.pageSize, total - cards.size)
+        const previousSize = cards.size
+        for (const card of result.items) cards.set(card.id, card)
+        if (result.page !== page || result.total !== total || result.pageSize <= 0
+          || result.items.length !== expected || cards.size !== previousSize + expected) {
+          throw new ApiError({
+            status: null, title: '信用卡選項不完整', detail: null,
+            userMessage: '信用卡清單不完整，請重新載入。',
+          })
+        }
+        if (cards.size === total) return [...cards.values()]
+      }
+    },
     // 僅更新固定預設信用卡，不修改卡片內容或建立金融紀錄。
     setDefault: (id: number, context?: ApiRequestContext) =>
       request<TransactionDefaults>(`/credit-cards/${id}/default`, withRequestContext({ method: 'PUT' }, context)),
@@ -532,6 +556,9 @@ export const api = {
   },
 
   paymentMethods: {
+    /** 以完整清單核對支付方式，管理頁繼續使用分頁查詢。 */
+    all: (context?: ApiRequestContext) =>
+      request<PaymentMethod[]>('/payment-methods?all=true', withRequestContext({}, context)),
     list: (params?: { page?: number; pageSize?: number }, context?: ApiRequestContext) => {
       const q = new URLSearchParams()
       if (params?.page) q.set('page', String(params.page))

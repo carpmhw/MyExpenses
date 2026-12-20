@@ -47,8 +47,8 @@ describe('financial page query identities', () => {
   it('debounces transaction search into one resulting query transition', async () => {
     vi.useFakeTimers()
     const list = vi.spyOn(api.transactions, 'list').mockResolvedValue(transactionResponse)
-    vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
-    vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
+    vi.spyOn(api.categories, 'all').mockResolvedValue([])
+    vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([])
     const wrapper = mount(ExpensesPage, { global: { plugins: [createTestRouter()], provide: { toast: { success: vi.fn(), error: vi.fn() } } } })
     await vi.runAllTimersAsync()
     await flushPromises()
@@ -99,8 +99,8 @@ describe('financial page query identities', () => {
     vi.spyOn(api.transactions, 'list')
       .mockResolvedValueOnce({ ...transactionResponse, items: [oldTransaction] })
       .mockReturnValueOnce(nextRequest.promise)
-    vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
-    vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
+    vi.spyOn(api.categories, 'all').mockResolvedValue([])
+    vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([])
     const wrapper = mount(ExpensesPage, { global: { plugins: [createTestRouter()], provide: { toast: { success: vi.fn(), error: vi.fn() } } } })
     await flushPromises()
     expect(wrapper.text()).toContain('舊期間資料')
@@ -123,8 +123,8 @@ async function setViewportWidth(width: number): Promise<void> {
 
 /** 掛載交易頁並提供空的參考資料，聚焦於列表查詢狀態。 */
 async function mountTransactionsAt(width: number) {
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([])
   await setViewportWidth(width)
   const wrapper = mount(ExpensesPage, {
     attachTo: document.body,

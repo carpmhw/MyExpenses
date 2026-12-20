@@ -257,6 +257,33 @@ public class ApiTokenScopeIntegrationTests
         Assert.Equal(5, body.RootElement.GetProperty("items").GetArrayLength());
     }
 
+    [Fact]
+    public async Task CreditCards_SameCreationTimeOrdersByDescendingIdAcrossPages()
+    {
+        await using var app = await CreateAppAsync(ApiTokenScopes.CreditCardsRead);
+        await using var scope = app.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        db.CreditCards.AddRange(Enumerable.Range(22, 80).Select(i =>
+            new CreditCard { BankName = $"測試銀行{i}", LastFourDigits = i.ToString("D4") }));
+        await db.SaveChangesAsync();
+        var created = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        await db.CreditCards.ExecuteUpdateAsync(s => s.SetProperty(c => c.CreatedAt, created));
+
+        var client = CreateAuthorizedClient(app);
+        var ids = new List<int>();
+        foreach (var page in new[] { 1, 2 })
+        {
+            var result = await client.GetFromJsonAsync<JsonElement>($"/api/credit-cards?page={page}&pageSize=100");
+            Assert.Equal(101, result.GetProperty("total").GetInt32());
+            Assert.Equal(page, result.GetProperty("page").GetInt32());
+            Assert.Equal(100, result.GetProperty("pageSize").GetInt32());
+            var items = result.GetProperty("items");
+            Assert.Equal(page == 1 ? 100 : 1, items.GetArrayLength());
+            ids.AddRange(items.EnumerateArray().Select(item => item.GetProperty("id").GetInt32()));
+        }
+        Assert.Equal(Enumerable.Range(1, 101).Reverse(), ids);
+    }
+
     /// <summary>驗證缺少信用卡讀取 scope 的 token 不能列出信用卡。</summary>
     [Fact]
     public async Task CreditCards_RejectsTokenWithoutCreditCardsReadScope()
