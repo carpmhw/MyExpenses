@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using MyExpenses.Api.Data;
@@ -90,6 +91,7 @@ public static class InstallmentEndpoints
                 .Include(item => item.Transaction).ThenInclude(item => item!.Category)
                 .Include(item => item.Transaction).ThenInclude(item => item!.PaymentMethod)
                 .Include(item => item.Card)
+                .Include(item => item.Category)
                 .Include(item => item.Payments.OrderBy(payment => payment.Period))
                 .ThenInclude(payment => payment.WithdrawalLink)
                 .FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
@@ -136,6 +138,38 @@ public static class InstallmentEndpoints
                 return ToProblem(exception);
             }
         }).RequireApiTokenScope(ApiTokenScopes.TransactionsWrite);
+
+        // 分類維護只開放瀏覽器 owner：刻意不加 API token scope，依 default-deny 讓所有 token 回 403。
+        // categoryId 欄位必須出現，整數代表設定、null 代表清除，用 JsonElement 才能區分省略與 null。
+        group.MapPut("/{id:int}/category", async (
+            int id,
+            JsonElement request,
+            InstallmentCommandService commandService,
+            CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                if (request.ValueKind != JsonValueKind.Object
+                    || !request.TryGetProperty("categoryId", out var value)
+                    || value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Number))
+                {
+                    throw new FinancialCommandException(400, "Invalid financial command", "categoryId 必須提供整數或 null");
+                }
+                int? categoryId = null;
+                if (value.ValueKind == JsonValueKind.Number)
+                {
+                    if (!value.TryGetInt32(out var parsed))
+                        throw new FinancialCommandException(400, "Invalid financial command", "categoryId 必須提供整數或 null");
+                    categoryId = parsed;
+                }
+
+                return Results.Ok(await commandService.SetInstallmentCategoryAsync(id, categoryId, cancellationToken));
+            }
+            catch (FinancialCommandException exception)
+            {
+                return ToProblem(exception);
+            }
+        });
 
         group.MapDelete("/{id:int}", async (int id, AppDbContext db, CancellationToken cancellationToken) =>
         {
@@ -221,6 +255,7 @@ public static class InstallmentEndpoints
         var items = await query
             .Include(installment => installment.Transaction)
             .Include(installment => installment.Card)
+            .Include(installment => installment.Category)
             .Include(installment => installment.Payments.OrderBy(payment => payment.Period))
             .ThenInclude(payment => payment.WithdrawalLink)
             .OrderByDescending(installment => installment.PurchaseDate)

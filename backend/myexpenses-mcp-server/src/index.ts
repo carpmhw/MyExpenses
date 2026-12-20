@@ -10,7 +10,7 @@ import {
   type CallToolResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ApiClient, ApiError } from './api-client.js';
-import { matchesSchema, outputSchema, arraySchema, pageSchema, categorySchema, paymentSchema, cardSchema, transactionSchema, creditSchema } from './schemas.js';
+import { matchesSchema, outputSchema, arraySchema, pageSchema, categorySchema, paymentSchema, cardSchema, transactionSchema, creditSchema, consumptionSchema } from './schemas.js';
 
 type JsonObject = Record<string, unknown>;
 type ToolStatus = 'ok' | 'ready' | 'created' | 'replayed' | 'needs_input' | 'needs_preparation' | 'error' | 'outcome_unknown' | 'configuration_error';
@@ -626,6 +626,18 @@ async function prepareCreditCardPurchase(args: PrepareInput, client: ApiClient, 
   } else {
     periods = args.periods;
   }
+  // 分類為選填：未指定時不讀分類、不帶欄位，維持舊封包與冪等雜湊；不依描述推測分類。
+  let categoryId: number | undefined;
+  if (args.category !== undefined || args.categoryCode !== undefined || args.categoryId !== undefined) {
+    const categoryResult = resolveCategory(await loadCategories(client), args);
+    if (categoryResult.result) return categoryResult.result;
+    if (categoryResult.value) {
+      if (categoryType(categoryResult.value.type) !== 'Expense') {
+        return needsInput('信用卡消費只能使用支出分類', [], { category: 'type_conflict' });
+      }
+      categoryId = categoryResult.value.id;
+    }
+  }
   if (dateResult.defaulted) defaults.push(`purchaseDate=${dateResult.date}`);
   if (args.card === undefined && args.cardId === undefined) defaults.push(`cardId=${cardResult.value.id}`);
   const requestId = uuid();
@@ -636,6 +648,7 @@ async function prepareCreditCardPurchase(args: PrepareInput, client: ApiClient, 
     periods,
     purchaseDate: dateResult.date,
     description,
+    ...(categoryId === undefined ? {} : { categoryId }),
   };
   return toolResult('ready', {
     requestId,
@@ -651,7 +664,7 @@ async function prepareBookkeepingEntry(args: PrepareInput, client: ApiClient, uu
   const intent = intentValue(args.intent);
   if (!intent) return needsInput('請指定 ordinary、credit_card_purchase 或 credit_card_repayment intent', ['intent']);
   const incompatible = intent === 'credit_card_purchase'
-    ? ['category', 'categoryCode', 'categoryId', 'paymentMethod', 'paymentMethodCode', 'paymentMethodId', 'type', 'notes']
+    ? ['paymentMethod', 'paymentMethodCode', 'paymentMethodId', 'type', 'notes']
     : ['card', 'cardId', 'totalAmount', 'periods', 'installmentRequested', 'perPeriodAmount'];
   const fieldErrors: JsonObject = {};
   for (const field of incompatible) if (args[field] !== undefined) fieldErrors[field] = 'unsupported_for_intent';
@@ -757,7 +770,10 @@ function canonicalReferenceLabel(reference: unknown, id: unknown): string {
   return typeof id === 'number' ? `ID ${id}` : '未提供（ID 不可用）';
 }
 
-/** 取得信用卡交易 canonical response 中適合回傳的欄位。 */
+/**
+ * 取得信用卡交易 canonical response 中適合回傳的欄位。
+ * 舊後端沒有分類欄位時保留 null，不把缺失解讀為已確認的未分類。
+ */
 function creditCardTransactionData(value: unknown): JsonObject {
   requireApiSchema(creditSchema, value);
   if (!isRecord(value)) throw new ToolInputError('invalid_api_response', '信用卡交易 API 回應格式無效');
@@ -772,12 +788,18 @@ function creditCardTransactionData(value: unknown): JsonObject {
     perPeriod: value.perPeriod,
     purchaseDate: value.purchaseDate,
     description: value.description ?? null,
+    categoryId: value.categoryId ?? null,
+    categoryName: value.categoryName ?? null,
+    categoryAvailable: 'categoryId' in value,
     card: value.card ?? null,
     payments: Array.isArray(value.payments) ? value.payments : [],
   };
 }
 
-/** 執行不帶 TransactionId 的獨立信用卡消費命令。 */
+/**
+ * 執行不帶 TransactionId 的獨立信用卡消費命令。分類只在準備封包有提供時才送出，
+ * 舊無分類封包重試時送出相同 body，才能回放原收據。
+ */
 async function createCreditCardTransaction(args: JsonObject, client: ApiClient): Promise<CallToolResult> {
   const requestId = args.requestId;
   const missing: string[] = [];
@@ -797,6 +819,14 @@ async function createCreditCardTransaction(args: JsonObject, client: ApiClient):
   } catch (error) {
     return errorResult('error', 'invalid_input', (error as Error).message, { requestId });
   }
+  let categoryId: number | undefined;
+  if (args.categoryId !== undefined && args.categoryId !== null) {
+    try {
+      categoryId = positiveInteger(args.categoryId, 'categoryId');
+    } catch (error) {
+      return errorResult('error', 'invalid_category_id', (error as Error).message, { requestId });
+    }
+  }
   if (periods > 60) return errorResult('error', 'periods_out_of_range', 'periods 必須介於 1 與 60', { requestId });
   if (typeof args.description !== 'string' || args.description.trim() === '') {
     return errorResult('error', 'invalid_description', 'description 不可為空', { requestId });
@@ -807,12 +837,18 @@ async function createCreditCardTransaction(args: JsonObject, client: ApiClient):
     periods,
     purchaseDate: args.purchaseDate,
     description: args.description.trim(),
+    ...(categoryId === undefined ? {} : { categoryId }),
   };
   const response = await client.post<unknown>('/api/installments', body, requestId);
   const transaction = creditCardTransactionData(response.data);
   const status = response.replayed ? 'replayed' : 'created';
   const action = response.replayed ? '已重播' : '已記錄';
-  return toolResult(status, { requestId, creditCardTransaction: transaction }, `${action} ${transaction.purchaseDate} ${transaction.totalAmount} 元：${transaction.description ?? ''}`);
+  // 舊後端會忽略分類欄位：已建立的消費仍回報，但明示分類未被保存，避免誤認已歸類。
+  const warnings = categoryId !== undefined && transaction.categoryId !== categoryId
+    ? ['後端未保存指定分類，此筆信用卡消費目前未分類']
+    : [];
+  const category = typeof transaction.categoryName === 'string' ? `（${transaction.categoryName}）` : '（未分類）';
+  return toolResult(status, { requestId, creditCardTransaction: transaction, warnings }, `${action} ${transaction.purchaseDate} ${transaction.totalAmount} 元：${transaction.description ?? ''}${category}`);
 }
 
 /** 將交易列表摘要轉成簡短人類可讀文字。 */
@@ -983,8 +1019,14 @@ async function searchConsumption(args: JsonObject, client: ApiClient): Promise<C
   const data = await client.get<unknown>(queryPath('/api/consumption', values));
   if (!isRecord(data)) throw new ToolInputError('invalid_api_response', 'consumption 查詢回應格式無效');
   const period = isRecord(data.period) ? `${String(data.period.startDate)} 至 ${String(data.period.endDate)}` : '指定期間';
-  const summary = isRecord(data.summary) ? data.summary : {};
-  return toolResult('ok', { ...data }, `${period} consumption 總額 ${String(summary.totalAmount ?? 0)} 元（${String(summary.count ?? 0)} 筆）`);
+  requireApiSchema(consumptionSchema, data);
+  const summary = data.summary as JsonObject;
+  const coverage = data.coverage as JsonObject;
+  // 未分類涵蓋只在後端提供分類能力時揭露；舊後端明示限制，不把缺少的欄位補成 0。
+  const coverageText = coverage.creditCardCategoriesAvailable === true
+    ? `；未分類信用卡消費 ${String(coverage.uncategorizedCount)} 筆 ${String(coverage.uncategorizedAmount)} 元${values.categoryId === undefined ? '（已含在總額）' : '（不在此分類結果內）'}`
+    : '；後端未提供信用卡分類，分類篩選只涵蓋普通交易';
+  return toolResult('ok', { ...data }, `${period} consumption 總額 ${String(summary.totalAmount)} 元（${String(summary.count)} 筆）${coverageText}`);
 }
 
 /** 將工具名稱與輸入分派到對應的 MCP handler。 */
@@ -1128,7 +1170,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'create_credit_card_transaction',
-    description: '執行已準備的獨立信用卡消費，使用 /api/installments 建立完整付款時程，不送 TransactionId，也不建立普通交易。',
+    description: '執行已準備的獨立信用卡消費，使用 /api/installments 建立完整付款時程，不送 TransactionId，也不建立普通交易。categoryId 選填且必須沿用準備結果；重試時使用原封包與 requestId，不可更換分類。',
     inputSchema: objectSchema({
       requestId: { type: 'string', format: 'uuid' },
       cardId: { type: 'integer', minimum: 1 },
@@ -1136,6 +1178,7 @@ const TOOL_DEFINITIONS = [
       periods: { type: 'integer', minimum: 1, maximum: 60 },
       purchaseDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
       description: { type: 'string', minLength: 1 },
+      categoryId: { type: 'integer', minimum: 1 },
     }),
   },
   {
@@ -1200,7 +1243,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'search_consumption',
-    description: '查詢跨來源 consumption；必須提供明確 startDate/endDate，信用卡消費按購買日全額計入並排除 living + 描述含信用卡帳單的卡費。',
+    description: '查詢跨來源 consumption；必須提供明確 startDate/endDate，信用卡消費按購買日全額計入並排除 living + 描述含信用卡帳單的卡費。categoryId 同時篩選普通與已分類信用卡消費，可搭配 source=credit_card；coverage 揭露未分類信用卡筆數與金額，只查普通交易請帶 source=ordinary。',
     inputSchema: objectSchema({
       startDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
       endDate: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },

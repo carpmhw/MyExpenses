@@ -84,7 +84,8 @@ var scenarios = new[]
     new ConsumptionScenario("單月首頁", new DateOnly(2026, 6, 1), new DateOnly(2026, 6, 30), ConsumptionSource.All, null, null, 1),
     new ConsumptionScenario("普通來源", periodStart, periodEnd, ConsumptionSource.Ordinary, null, null, 1),
     new ConsumptionScenario("信用卡來源", periodStart, periodEnd, ConsumptionSource.CreditCard, null, null, 1),
-    new ConsumptionScenario("分類篩選", periodStart, periodEnd, ConsumptionSource.All, categoryId, null, 1),
+    new ConsumptionScenario("分類篩選", periodStart, periodEnd, ConsumptionSource.All, categoryId, null, 1, SemanticChange: true),
+    new ConsumptionScenario("刷卡分類", periodStart, periodEnd, ConsumptionSource.CreditCard, categoryId, null, 1, SemanticChange: true),
     new ConsumptionScenario("關鍵字", periodStart, periodEnd, ConsumptionSource.All, null, "coffee", 1),
     new ConsumptionScenario("零命中", periodStart, periodEnd, ConsumptionSource.All, null, "不存在的關鍵字zz", 1),
 };
@@ -115,11 +116,13 @@ report.AppendLine($"# 消費查詢量測結果（{size:N0} 筆）")
     .AppendLine("| 場景 | 實作 | 中位數 ms | P95 ms | 平均配置 KB | SQL 次數 | 中位數變化 | P95 變化 | 配置變化 |")
     .AppendLine("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
 var plans = new StringBuilder();
+var semanticChanges = new StringBuilder();
 
 foreach (var scenario in scenarios)
 {
     var samples = implementations.ToDictionary(item => item.Name, _ => new List<(double Milliseconds, long Bytes, int Commands)>());
     string? expectedJson = null;
+    var totals = new Dictionary<string, int>();
     for (var round = 0; round < warmup + iterations; round++)
     {
         // 奇偶輪交換執行順序，抵銷快取與 JIT 對先後順序的偏差。
@@ -138,7 +141,21 @@ foreach (var scenario in scenarios)
             var allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
             if (round < warmup)
             {
-                var json = JsonSerializer.Serialize(response, jsonOptions);
+                totals[name] = response.Total;
+                if (scenario.SemanticChange)
+                    continue;
+                // 刷卡分類上線後新增的欄位（coverage 的未分類涵蓋、刷卡項目的類別）不在原版契約內，比對前移除。
+                var node = JsonSerializer.SerializeToNode(response, jsonOptions)!.AsObject();
+                node.Remove("coverage");
+                foreach (var item in node["items"]!.AsArray())
+                {
+                    if ((string?)item!["sourceType"] != "credit_card")
+                        continue;
+                    item["categoryId"] = null;
+                    item["categoryName"] = null;
+                    item["categorySystemCode"] = null;
+                }
+                var json = node.ToJsonString();
                 expectedJson ??= json;
                 if (json != expectedJson)
                 {
@@ -165,6 +182,8 @@ foreach (var scenario in scenarios)
         raw.Add(new { scenario = scenario.Name, implementation = name, scenario.Page, samples = samples[name].Select(item => new { ms = item.Milliseconds, bytes = item.Bytes, sql = item.Commands }) });
     }
 
+    if (scenario.SemanticChange)
+        semanticChanges.AppendLine($"| {scenario.Name} | {scenario.SourceParameter} | {totals["baseline"]:N0} | {totals["candidate"]:N0} |");
     plans.AppendLine($"## {scenario.Name}");
     foreach (var (name, query) in implementations)
     {
@@ -180,6 +199,15 @@ foreach (var scenario in scenarios)
 
 var stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
 var reportPath = Path.Combine(workDirectory, $"results-{size}-{stamp}.md");
+if (semanticChanges.Length > 0)
+{
+    report.AppendLine()
+        .AppendLine("## 語意改變的場景（只量測耗時，不逐欄比對）")
+        .AppendLine()
+        .AppendLine("| 場景 | source | baseline 總筆數 | candidate 總筆數 |")
+        .AppendLine("| --- | --- | ---: | ---: |")
+        .Append(semanticChanges);
+}
 await File.WriteAllTextAsync(reportPath, report + "\n# 查詢計畫\n\n" + plans);
 await File.WriteAllTextAsync(Path.ChangeExtension(reportPath, ".json"), JsonSerializer.Serialize(raw, jsonOptions));
 Console.WriteLine(report);

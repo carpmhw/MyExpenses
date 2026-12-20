@@ -89,32 +89,86 @@ public class ConsumptionQueryContractTests
         }
     }
 
-    /// <summary>驗證分類查詢只彙總符合分類的普通消費，不納入信用消費或歷史關聯端。</summary>
-    [Theory]
-    [InlineData("")]
-    [InlineData("&source=all")]
-    [InlineData("&source=ordinary")]
-    public async Task GetConsumption_CategoryFilterIncludesOnlyOrdinary(string source)
+    /// <summary>
+    /// 驗證查餐飲時合併一般 150 與已分類刷卡 500 共 650，另揭露未分類刷卡 1 筆 200 不在分類內；
+    /// 不依描述推測分類，未限定分類時未分類已含在總額內。
+    /// </summary>
+    [Fact]
+    public async Task GetConsumption_CategoryFilterMergesCategorizedCreditAndDisclosesUncategorized()
     {
         await using var app = await CreateAppAsync();
-        var other = await app.SeedCategoryAsync("飲食", "food");
-        await app.SeedOrdinaryExpenseAsync(100m, new DateOnly(2026, 9, 5), "符合分類");
-        await app.SeedOrdinaryExpenseAsync(200m, new DateOnly(2026, 9, 5), "其他分類", other);
-        await app.SeedInstallmentAsync(300m, 1, new DateOnly(2026, 9, 5), "信用消費");
-        await app.SeedLinkedInstallmentAsync(400m, new DateOnly(2026, 9, 5), new DateOnly(2026, 9, 5), "歷史關聯");
+        var meal = await app.SeedCategoryAsync("飲食", "meal");
+        var ordinaryMeal = await app.SeedOrdinaryExpenseAsync(150m, new DateOnly(2026, 9, 5), "午餐", meal);
+        var creditMeal = await app.SeedInstallmentAsync(500m, 2, new DateOnly(2026, 9, 6), "聚餐", meal);
+        await app.SeedInstallmentAsync(200m, 1, new DateOnly(2026, 9, 7), "晚餐餐廳");
+        await app.SeedInstallmentAsync(300m, 1, new DateOnly(2026, 9, 8), "加油", app.CategoryId);
+        await app.SeedOrdinaryExpenseAsync(50m, new DateOnly(2026, 9, 9), "雜支");
 
+        using var dining = await GetJsonAsync(app, $"startDate=2026-09-01&endDate=2026-09-30&categoryId={meal}");
+        Assert.Equal(new[] { $"credit_card:{creditMeal}", $"ordinary:{ordinaryMeal}" }, ReadItemKeys(dining));
+        AssertSummary(dining, 650m, 150m, 500m, 2);
+        AssertUncategorized(dining, 1, 200m);
+        var coverage = dining.RootElement.GetProperty("coverage");
+        Assert.True(coverage.GetProperty("creditCardCategoriesAvailable").GetBoolean());
+        Assert.Contains("未分類", coverage.GetProperty("categoryNote").GetString());
+        var creditItem = dining.RootElement.GetProperty("items")[0];
+        Assert.Equal(meal, creditItem.GetProperty("categoryId").GetInt32());
+        Assert.Equal("飲食", creditItem.GetProperty("categoryName").GetString());
+        Assert.Equal("meal", creditItem.GetProperty("categorySystemCode").GetString());
+
+        using var all = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30");
+        AssertSummary(all, 1200m, 200m, 1000m, 5);
+        AssertUncategorized(all, 1, 200m);
+
+        using var creditOnly = await GetJsonAsync(app, $"startDate=2026-09-01&endDate=2026-09-30&source=credit_card&categoryId={meal}");
+        Assert.Equal(new[] { $"credit_card:{creditMeal}" }, ReadItemKeys(creditOnly));
+        AssertSummary(creditOnly, 500m, 0m, 500m, 1);
+        AssertUncategorized(creditOnly, 1, 200m);
+
+        using var ordinaryOnly = await GetJsonAsync(app, $"startDate=2026-09-01&endDate=2026-09-30&source=ordinary&categoryId={meal}");
+        Assert.Equal(new[] { $"ordinary:{ordinaryMeal}" }, ReadItemKeys(ordinaryOnly));
+        AssertSummary(ordinaryOnly, 150m, 150m, 0m, 1);
+        AssertUncategorized(ordinaryOnly, 0, 0m);
+
+        var unused = await app.SeedCategoryAsync("教育", "education");
+        using var empty = await GetJsonAsync(app, $"startDate=2026-09-01&endDate=2026-09-30&source=credit_card&categoryId={unused}");
+        Assert.Empty(ReadItemKeys(empty));
+        AssertSummary(empty, 0m, 0m, 0m, 0);
+        AssertUncategorized(empty, 1, 200m);
+    }
+
+    /// <summary>驗證未分類涵蓋依相同日期、來源、搜尋與去重條件計算，在分類篩選與分頁前統計。</summary>
+    [Fact]
+    public async Task GetConsumption_UncategorizedCoverageFollowsFiltersBeforeCategoryAndPaging()
+    {
+        await using var app = await CreateAppAsync();
+        var meal = await app.SeedCategoryAsync("飲食", "meal");
+        for (var day = 1; day <= 25; day++)
+            await app.SeedInstallmentAsync(10m, 1, new DateOnly(2026, 9, day), day % 2 == 0 ? "Coffee 未分類" : "其他未分類");
+        await app.SeedInstallmentAsync(999m, 1, new DateOnly(2026, 10, 1), "Coffee 期間外");
+        await app.SeedInstallmentAsync(70m, 1, new DateOnly(2026, 9, 3), "coffee 已分類", meal);
+        await app.SeedLinkedInstallmentAsync(40m, new DateOnly(2026, 9, 4), new DateOnly(2026, 9, 4), "COFFEE 歷史關聯");
+
+        using var page2 = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30&page=2&pageSize=20");
+        AssertUncategorized(page2, 26, 290m);
+        Assert.Equal(7, page2.RootElement.GetProperty("items").GetArrayLength());
+
+        using var search = await GetJsonAsync(app, $"startDate=2026-09-01&endDate=2026-09-30&search=coffee&categoryId={meal}&page=3&pageSize=1");
+        AssertSummary(search, 70m, 0m, 70m, 1);
+        AssertUncategorized(search, 13, 160m);
+        Assert.Empty(ReadItemKeys(search));
+    }
+
+    /// <summary>驗證 source=credit_card 搭配 0 或負數分類仍回 400 分類參數錯誤。</summary>
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    public async Task GetConsumption_RejectsInvalidCategoryForCreditSource(string categoryId)
+    {
+        await using var app = await CreateAppAsync();
         var response = await app.Client.GetAsync(
-            $"/api/consumption?startDate=2026-09-01&endDate=2026-09-30&categoryId={app.CategoryId}{source}");
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        Assert.Equal("ordinary", Assert.Single(body.RootElement.GetProperty("items").EnumerateArray()).GetProperty("sourceType").GetString());
-        Assert.Equal(1, body.RootElement.GetProperty("total").GetInt32());
-        var summary = body.RootElement.GetProperty("summary");
-        Assert.Equal(100m, summary.GetProperty("totalAmount").GetDecimal());
-        Assert.Equal(100m, summary.GetProperty("ordinaryAmount").GetDecimal());
-        Assert.Equal(0m, summary.GetProperty("creditCardAmount").GetDecimal());
-        Assert.False(body.RootElement.GetProperty("coverage").GetProperty("creditCardCategoriesAvailable").GetBoolean());
+            $"/api/consumption?startDate=2026-09-01&endDate=2026-09-30&source=credit_card&categoryId={categoryId}");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     /// <summary>驗證分類識別碼格式錯誤時回傳 400，而非成功的空集合。</summary>
@@ -303,18 +357,18 @@ public class ConsumptionQueryContractTests
             Assert.Equal(1, body.RootElement.GetProperty("items").GetArrayLength());
             Assert.Equal(3, body.RootElement.GetProperty("total").GetInt32());
             Assert.Equal(600m, body.RootElement.GetProperty("summary").GetProperty("totalAmount").GetDecimal());
-            Assert.False(body.RootElement.GetProperty("coverage").GetProperty("creditCardCategoriesAvailable").GetBoolean());
+            Assert.True(body.RootElement.GetProperty("coverage").GetProperty("creditCardCategoriesAvailable").GetBoolean());
         }
 
         var invalidSource = await app.Client.GetAsync(
             "/api/consumption?startDate=2026-09-01&endDate=2026-09-30&source=unknown");
         var missingDate = await app.Client.GetAsync("/api/consumption?startDate=2026-09-01");
-        var unsupportedCategory = await app.Client.GetAsync(
+        var creditCategory = await app.Client.GetAsync(
             $"/api/consumption?startDate=2026-09-01&endDate=2026-09-30&source=credit_card&categoryId={app.CategoryId}");
 
         Assert.Equal(HttpStatusCode.BadRequest, invalidSource.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, missingDate.StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, unsupportedCategory.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, creditCategory.StatusCode);
     }
 
     /// <summary>驗證信用卡來源可查詢描述，且多重歷史關聯會回傳資料品質警告。</summary>
@@ -629,6 +683,25 @@ public class ConsumptionQueryContractTests
         return JsonDocument.Parse(content);
     }
 
+    /// <summary>斷言完整篩選集合的總額、一般與刷卡小計及筆數。</summary>
+    private static void AssertSummary(JsonDocument body, decimal total, decimal ordinary, decimal credit, int count)
+    {
+        var summary = body.RootElement.GetProperty("summary");
+        Assert.Equal(
+            (total, ordinary, credit, count),
+            (summary.GetProperty("totalAmount").GetDecimal(), summary.GetProperty("ordinaryAmount").GetDecimal(),
+                summary.GetProperty("creditCardAmount").GetDecimal(), summary.GetProperty("count").GetInt32()));
+    }
+
+    /// <summary>斷言 coverage 揭露的未分類刷卡筆數與金額。</summary>
+    private static void AssertUncategorized(JsonDocument body, int count, decimal amount)
+    {
+        var coverage = body.RootElement.GetProperty("coverage");
+        Assert.Equal(
+            (count, amount),
+            (coverage.GetProperty("uncategorizedCount").GetInt32(), coverage.GetProperty("uncategorizedAmount").GetDecimal()));
+    }
+
     /// <summary>讀取當頁項目的「來源:識別碼」順序，供排序與篩選斷言使用。</summary>
     private static string[] ReadItemKeys(JsonDocument body)
         => body.RootElement.GetProperty("items").EnumerateArray()
@@ -822,8 +895,8 @@ public class ConsumptionQueryContractTests
             return category.Id;
         }
 
-        /// <summary>新增一筆獨立信用卡消費 fixture 並回傳分期識別碼。</summary>
-        public async Task<int> SeedInstallmentAsync(decimal amount, int periods, DateOnly date, string description)
+        /// <summary>新增一筆獨立信用卡消費 fixture 並回傳分期識別碼；省略分類代表未分類。</summary>
+        public async Task<int> SeedInstallmentAsync(decimal amount, int periods, DateOnly date, string description, int? categoryId = null)
         {
             await using var scope = App.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -835,6 +908,7 @@ public class ConsumptionQueryContractTests
                 PerPeriod = amount / periods,
                 PurchaseDate = date,
                 Description = description,
+                CategoryId = categoryId,
             };
             db.Installments.Add(installment);
             await db.SaveChangesAsync();

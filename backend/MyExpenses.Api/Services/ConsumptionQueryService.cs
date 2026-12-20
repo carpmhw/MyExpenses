@@ -44,8 +44,6 @@ public sealed class ConsumptionQueryService
         var validatedPageSize = ValidatePageSize(pageSize);
         if (categoryId is <= 0)
             throw ValidationError("categoryId 必須是正整數");
-        if (validatedSource == ConsumptionSource.CreditCard && categoryId.HasValue)
-            throw ValidationError("信用卡消費沒有分類，不能搭配 categoryId 篩選");
 
         await using var snapshot = await _db.Database.BeginTransactionAsync(
             IsolationLevel.Serializable,
@@ -87,29 +85,47 @@ public sealed class ConsumptionQueryService
                     item.Date,
                     item.Amount,
                     hasSearch ? item.Description : null,
-                    hasSearch ? item.Notes : null))
+                    hasSearch ? item.Notes : null,
+                    item.CategoryId))
                 .ToListAsync(cancellationToken);
             rows.AddRange(hasSearch
                 ? ordinaryRows.Where(row => ContainsText(row.Description, normalizedSearch!) || ContainsText(row.Notes, normalizedSearch!))
                 : ordinaryRows);
         }
 
-        if (validatedSource != ConsumptionSource.Ordinary && !categoryId.HasValue)
+        // 未分類涵蓋在分類篩選與分頁前統計；一般支出必有類別，因此只來自刷卡。
+        var uncategorizedCount = 0;
+        var uncategorizedAmount = 0m;
+        if (validatedSource != ConsumptionSource.Ordinary)
         {
-            var creditRows = await _db.Installments
+            var creditQuery = _db.Installments
                 .AsNoTracking()
-                .Where(item => item.PurchaseDate >= validatedStartDate && item.PurchaseDate <= validatedEndDate)
+                .Where(item => item.PurchaseDate >= validatedStartDate && item.PurchaseDate <= validatedEndDate);
+            // 指定分類時另讀未分類刷卡，只用於揭露涵蓋，不納入結果。
+            if (categoryId.HasValue)
+                creditQuery = creditQuery.Where(item => item.CategoryId == categoryId.Value || item.CategoryId == null);
+            var creditRows = await creditQuery
                 .Select(item => new ConsumptionRow(
                     true,
                     item.Id,
                     item.PurchaseDate,
                     item.TotalAmount,
                     hasSearch ? item.Description : null,
-                    null))
+                    null,
+                    item.CategoryId))
                 .ToListAsync(cancellationToken);
-            rows.AddRange(hasSearch
-                ? creditRows.Where(row => ContainsText(row.Description, normalizedSearch!))
-                : creditRows);
+            foreach (var row in creditRows)
+            {
+                if (hasSearch && !ContainsText(row.Description, normalizedSearch!))
+                    continue;
+                if (row.CategoryId is null)
+                {
+                    uncategorizedCount++;
+                    uncategorizedAmount += row.Amount;
+                }
+                if (!categoryId.HasValue || row.CategoryId == categoryId.Value)
+                    rows.Add(row);
+            }
         }
 
         // 排序鍵與公開契約相同：日期新到舊、來源名稱 ordinal 遞增（credit_card 先於 ordinary）、來源 ID 新到舊。
@@ -173,9 +189,9 @@ public sealed class ConsumptionQueryService
                     item.TotalAmount,
                     item.Description,
                     null,
-                    null,
-                    null,
-                    null,
+                    item.CategoryId,
+                    item.Category == null ? null : item.Category.Name,
+                    item.Category == null ? null : item.Category.SystemCode,
                     null,
                     null,
                     item.Card == null
@@ -203,10 +219,12 @@ public sealed class ConsumptionQueryService
                 normalizedSearch),
             summary,
             new ConsumptionCoverage(
-                false,
-                "信用卡消費目前沒有分類；分類篩選只涵蓋普通交易",
+                true,
+                "刷卡消費依使用者指定的支出類別歸類；未分類刷卡不依描述推測，也不在任何分類篩選結果內",
                 "依消費日期認列信用卡消費總額，並排除生活分類且描述含信用卡帳單的繳款",
-                "只涵蓋資料庫中已記錄且符合條件的消費"),
+                "只涵蓋資料庫中已記錄且符合條件的消費",
+                uncategorizedCount,
+                uncategorizedAmount),
             warnings);
     }
 
@@ -310,7 +328,7 @@ public sealed class ConsumptionQueryService
         => new((int)HttpStatusCode.BadRequest, "Invalid consumption query", detail);
 
     /// <summary>
-    /// 全量排序與加總用的精簡列；描述與備註只在有搜尋時讀取，其他顯示欄位由當頁補讀。
+    /// 全量排序與加總用的精簡列；描述與備註只在有搜尋時讀取，類別供刷卡分類篩選與未分類涵蓋，其他顯示欄位由當頁補讀。
     /// </summary>
     private readonly record struct ConsumptionRow(
         bool IsCreditCard,
@@ -318,7 +336,8 @@ public sealed class ConsumptionQueryService
         DateOnly Date,
         decimal Amount,
         string? Description,
-        string? Notes);
+        string? Notes,
+        int? CategoryId);
 }
 
 /// <summary>Consumption 查詢可用的資料來源。</summary>
@@ -377,7 +396,9 @@ public sealed record ConsumptionCoverage(
     bool CreditCardCategoriesAvailable,
     string CategoryNote,
     string RecognitionNote,
-    string CompletenessNote);
+    string CompletenessNote,
+    int UncategorizedCount,
+    decimal UncategorizedAmount);
 
 /// <summary>Consumption 查詢中的信用卡識別資訊。</summary>
 public sealed record CreditCardConsumptionCard(int Id, string BankName, string LastFourDigits);

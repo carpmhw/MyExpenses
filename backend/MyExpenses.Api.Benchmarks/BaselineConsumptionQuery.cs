@@ -112,7 +112,10 @@ public sealed class BaselineConsumptionQuery(AppDbContext db, string timeZoneId)
                 false,
                 "信用卡消費目前沒有分類；分類篩選只涵蓋普通交易",
                 "依消費日期認列信用卡消費總額，並排除生活分類且描述含信用卡帳單的繳款",
-                "只涵蓋資料庫中已記錄且符合條件的消費"),
+                "只涵蓋資料庫中已記錄且符合條件的消費",
+                // 原版沒有未分類涵蓋；比對時排除整個 coverage，這裡只為滿足目前的回應型別。
+                0,
+                0m),
             warnings);
     }
 
@@ -157,7 +160,10 @@ public sealed class BaselineConsumptionQuery(AppDbContext db, string timeZoneId)
         => value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
 }
 
-/// <summary>單一量測場景的查詢參數；頁長固定由場景決定。</summary>
+/// <summary>
+/// 單一量測場景的查詢參數；頁長固定由場景決定。<see cref="SemanticChange"/> 代表刷卡分類上線後結果本來就應與原版不同，
+/// 只量測耗時並列出兩者總筆數，不做逐欄比對。
+/// </summary>
 public sealed record ConsumptionScenario(
     string Name,
     DateOnly StartDate,
@@ -166,7 +172,8 @@ public sealed record ConsumptionScenario(
     int? CategoryId,
     string? Search,
     int Page,
-    int PageSize = 20)
+    int PageSize = 20,
+    bool SemanticChange = false)
 {
     /// <summary>轉為正式服務的 source 參數字串。</summary>
     public string SourceParameter => Source switch

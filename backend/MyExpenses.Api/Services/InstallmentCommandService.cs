@@ -197,6 +197,7 @@ public sealed class InstallmentCommandService
         if (card is null)
             throw NotFoundError("信用卡不存在");
 
+        var category = await ResolveInstallmentCategoryAsync(request.CategoryId, cancellationToken);
         if (request.TransactionId.HasValue && !await _db.Transactions.AnyAsync(
                 item => item.Id == request.TransactionId.Value,
                 cancellationToken))
@@ -223,6 +224,7 @@ public sealed class InstallmentCommandService
                 PerPeriod = InstallmentScheduleCalculator.CalculateAmounts(request.TotalAmount, request.Periods)[0],
                 PurchaseDate = request.PurchaseDate,
                 Description = request.Description,
+                CategoryId = category?.Id,
                 CreatedAt = DateTime.UtcNow,
             };
             _db.Installments.Add(installment);
@@ -284,6 +286,7 @@ public sealed class InstallmentCommandService
         if (paidPayments.Count > 0 && HasPaidScheduleConflict(installment, request))
             throw ValidationError("已有繳款記錄，不可修改分期排程欄位");
 
+        var category = await ResolveInstallmentCategoryAsync(request.CategoryId, cancellationToken);
         CreditCard? card = null;
         if (request.CardId.HasValue)
         {
@@ -305,6 +308,8 @@ public sealed class InstallmentCommandService
             installment.PurchaseDate = request.PurchaseDate;
             installment.Description = request.Description;
             installment.CardId = request.CardId;
+            if (category is not null)
+                installment.CategoryId = category.Id;
 
             var unpaidPayments = installment.Payments.Where(payment => !payment.IsPaid).ToList();
             _db.InstallmentPayments.RemoveRange(unpaidPayments);
@@ -348,6 +353,25 @@ public sealed class InstallmentCommandService
             await transaction.RollbackAsync(cancellationToken);
             throw;
         }
+    }
+
+    /// <summary>
+    /// 只設定或清除刷卡的支出類別。刻意不經過時程更新流程，已繳、匯款結清或超過現行期數上限的歷史刷卡
+    /// 也能補分類，金額、期款、匯款關聯與舊普通交易都不會被重建或改動。
+    /// </summary>
+    public async Task<InstallmentCommandResponse> SetInstallmentCategoryAsync(
+        int id,
+        int? categoryId,
+        CancellationToken cancellationToken = default)
+    {
+        var installment = await _db.Installments.FirstOrDefaultAsync(item => item.Id == id, cancellationToken);
+        if (installment is null)
+            throw NotFoundError("分期不存在");
+
+        var category = await ResolveInstallmentCategoryAsync(categoryId, cancellationToken);
+        installment.CategoryId = category?.Id;
+        await _db.SaveChangesAsync(cancellationToken);
+        return await LoadInstallmentAsync(id, cancellationToken);
     }
 
     /// <summary>Sets a payment target state and returns the refreshed derived installment summary.</summary>
@@ -426,6 +450,8 @@ public sealed class InstallmentCommandService
             periods = request.Periods,
             purchaseDate = request.PurchaseDate.ToString("yyyy-MM-dd"),
             description = request.Description?.Trim(),
+            // 雜湊序列化會略過 null，省略分類時摘要與加入分類前的收據完全相同，舊封包可原鍵回放。
+            categoryId = request.CategoryId,
         };
 
     /// <summary>Builds the complete payment schedule for a persisted installment.</summary>
@@ -469,6 +495,22 @@ public sealed class InstallmentCommandService
             throw NotFoundError("分類不存在");
         InstallmentCommandValidator.ValidateExpenseCategory(category);
 
+        return category;
+    }
+
+    /// <summary>
+    /// 解析刷卡選填的支出類別：null 代表未指定；不存在或非支出類別一律回 400，避免寫入無效分類。
+    /// 建立、一般更新與分類專用路由共用同一驗證。
+    /// </summary>
+    private async Task<Category?> ResolveInstallmentCategoryAsync(int? categoryId, CancellationToken cancellationToken)
+    {
+        if (!categoryId.HasValue)
+            return null;
+        var category = await _db.Categories.FirstOrDefaultAsync(item => item.Id == categoryId.Value, cancellationToken);
+        if (category is null)
+            throw ValidationError("分類不存在");
+        if (category.Type != CategoryType.Expense)
+            throw ValidationError("刷卡消費必須使用支出分類");
         return category;
     }
 
@@ -566,6 +608,7 @@ public sealed class InstallmentCommandService
             .Include(item => item.Transaction).ThenInclude(item => item!.Category)
             .Include(item => item.Transaction).ThenInclude(item => item!.PaymentMethod)
             .Include(item => item.Card)
+            .Include(item => item.Category)
             .Include(item => item.Payments.OrderBy(payment => payment.Period))
             .ThenInclude(payment => payment.WithdrawalLink)
             .FirstOrDefaultAsync(item => item.Id == installmentId.Value, cancellationToken);
@@ -614,6 +657,8 @@ public sealed class InstallmentCommandService
             installment.CreatedAt,
             installment.Status,
             installment.Description,
+            installment.CategoryId,
+            installment.Category?.Name,
             installment.Transaction is null ? null : ToTransactionResponse(installment.Transaction),
             ToCardResponse(installment.Card),
             installment.Payments

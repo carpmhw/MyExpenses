@@ -365,6 +365,9 @@ namespace MyExpenses.Api.Migrations
                     b.Property<int?>("CardId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -390,6 +393,8 @@ namespace MyExpenses.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CardId");
+
+                    b.HasIndex("CategoryId");
 
                     b.HasIndex("PurchaseDate");
 
@@ -1051,12 +1056,19 @@ namespace MyExpenses.Api.Migrations
                         .HasForeignKey("CardId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("MyExpenses.Api.Models.Category", "Category")
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("MyExpenses.Api.Models.Transaction", "Transaction")
                         .WithMany()
                         .HasForeignKey("TransactionId")
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Card");
+
+                    b.Navigation("Category");
 
                     b.Navigation("Transaction");
                 });

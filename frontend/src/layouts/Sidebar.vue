@@ -25,6 +25,7 @@ import {
   List,
   Eye,
   EyeOff,
+  ShoppingBag,
 } from '@lucide/vue'
 import { PRIVACY_TOGGLE_BLOCKED_MESSAGE, amountsHidden, toggleAmountsHidden } from '../composables/usePrivacyMode'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'radix-vue'
@@ -69,6 +70,7 @@ const navGroups = [
     { label: '財務快照', icon: Camera, route: '/snapshots' },
   ] },
   { label: '分析報告', items: [
+    { label: '消費明細', icon: ShoppingBag, route: '/consumption' },
     { label: '報表分析', icon: BarChart3, route: '/reports' },
     { label: '總結報告', icon: FileText, route: '/summaries' },
   ] },

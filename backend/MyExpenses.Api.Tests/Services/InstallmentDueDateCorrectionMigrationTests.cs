@@ -13,6 +13,7 @@ namespace MyExpenses.Api.Tests.Services;
 public sealed class InstallmentDueDateCorrectionMigrationTests
 {
     private const string BeforeCorrection = "20261214154808_RetireCreditCardBills";
+    private const string Correction = "20261215140827_CorrectCrossMonthInstallmentDueDates";
     private static readonly string[] PreservedTables =
     [
         "Installments", "Withdrawals", "WithdrawalPayments", "SnapshotBatches", "PeriodSummaryReports", "CreditCards",
@@ -35,7 +36,8 @@ public sealed class InstallmentDueDateCorrectionMigrationTests
         var preservedBefore = await DumpTablesAsync(db);
         var unpaidTotalBefore = await SumUnpaidAsync(db);
 
-        await db.Database.MigrateAsync();
+        // 只套用到校正本身，逐欄比對才不會混入後續 migration 新增的欄位。
+        await db.Database.MigrateAsync(Correction);
 
         var expected = paymentsBefore.ToDictionary(row => row.Id);
         void Shift(int id, string dueDate) => expected[id] = expected[id] with { DueDate = dueDate };
@@ -216,28 +218,26 @@ public sealed class InstallmentDueDateCorrectionMigrationTests
         decimal total,
         params (string? DueDate, bool IsPaid)[] payments)
     {
+        // 分期本體以舊版欄位直接寫入：目前的 EF 模型已含之後 migration 新增的欄位，無法寫入升級前的資料表。
         var amounts = InstallmentScheduleCalculator.CalculateAmounts(total, payments.Length);
-        var installment = new Installment
+        var installmentId = (await db.Database.SqlQuery<int>($"""
+            INSERT INTO Installments (CardId, TotalAmount, Periods, PerPeriod, PurchaseDate, Description, CreatedAt)
+            VALUES ({cardId}, {total.ToString(CultureInfo.InvariantCulture)}, {payments.Length},
+                {amounts[0].ToString(CultureInfo.InvariantCulture)}, {purchaseDate}, '舊版期款', '2026-12-08 00:00:00')
+            RETURNING Id
+            """).ToListAsync()).Single();
+        var created = payments.Select((payment, index) => new InstallmentPayment
         {
-            CardId = cardId,
-            TotalAmount = total,
-            Periods = payments.Length,
-            PerPeriod = amounts[0],
-            PurchaseDate = DateOnly.Parse(purchaseDate, CultureInfo.InvariantCulture),
-            Description = "舊版期款",
-            CreatedAt = new DateTime(2026, 12, 8, 0, 0, 0, DateTimeKind.Utc),
-            Payments = payments.Select((payment, index) => new InstallmentPayment
-            {
-                Period = index + 1,
-                Amount = amounts[index],
-                IsPaid = payment.IsPaid,
-                PaidDate = payment.IsPaid ? new DateOnly(2026, 12, 9) : null,
-                DueDate = payment.DueDate is null ? null : DateOnly.Parse(payment.DueDate, CultureInfo.InvariantCulture),
-            }).ToList(),
-        };
-        db.Installments.Add(installment);
+            InstallmentId = installmentId,
+            Period = index + 1,
+            Amount = amounts[index],
+            IsPaid = payment.IsPaid,
+            PaidDate = payment.IsPaid ? new DateOnly(2026, 12, 9) : null,
+            DueDate = payment.DueDate is null ? null : DateOnly.Parse(payment.DueDate, CultureInfo.InvariantCulture),
+        }).ToList();
+        db.InstallmentPayments.AddRange(created);
         await db.SaveChangesAsync();
-        return installment.Payments.OrderBy(payment => payment.Period).Select(payment => payment.Id).ToArray();
+        return created.Select(payment => payment.Id).ToArray();
     }
 
     /// <summary>以 decimal 加總全部未繳期款，確認校正前後未繳總額相等。</summary>

@@ -43,6 +43,12 @@ const router = createRouter({
       meta: { title: '信用卡交易' },
     },
     {
+      path: '/consumption',
+      name: 'consumption',
+      component: () => import('../pages/consumption/index.vue'),
+      meta: { title: '消費明細' },
+    },
+    {
       path: '/reports',
       name: 'reports',
       component: () => import('../pages/reports/index.vue'),

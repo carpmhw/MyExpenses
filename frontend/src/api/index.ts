@@ -13,7 +13,7 @@ import type {
   SnapshotBatch, SnapshotListResponse, TrendPoint, SnapshotCompareResult, AutoSnapshotConfig,
   AuthResponse, TwoFactorSetupResponse, User, ApiToken, ExchangeRateResponse,
   SystemTimeZoneSettings, InstallmentCommandResponse, InstallmentPurchaseRequest, InstallmentPurchaseResponse,
-  StandaloneInstallmentRequest, UpdateInstallmentScheduleRequest,
+  StandaloneInstallmentRequest, UpdateInstallmentScheduleRequest, ConsumptionQueryResponse, ConsumptionSource,
   ScheduleExecutionHistoryResponse, ScheduleExecutionQuery, ScheduleOverviewItem,
   PeriodSummaryDetail, PeriodSummaryListResponse, PeriodSummaryUnreadResponse,
 } from '../types'
@@ -331,6 +331,9 @@ export const api = {
     // Updates schedule-affecting fields through the atomic schedule command.
     update: (id: number, data: UpdateInstallmentScheduleRequest, context?: ApiRequestContext) =>
       request<InstallmentCommandResponse>(`/installments/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
+    // 只設定或清除刷卡分類；null 代表清除，不經過時程重建。
+    setCategory: (id: number, categoryId: number | null, context?: ApiRequestContext) =>
+      request<InstallmentCommandResponse>(`/installments/${id}/category`, withRequestContext({ method: 'PUT', body: JSON.stringify({ categoryId }) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/installments/${id}`, withRequestContext({ method: 'DELETE' }, context)),
     // 讀取由付款時程按卡片與截止年月彙總的完整未繳群組，不受列表分頁影響。
@@ -354,6 +357,19 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(data),
       }, context)),
+  },
+
+  consumption: {
+    // 跨來源消費查詢；summary 與 coverage 涵蓋完整篩選集合，不可用當頁 items 重算。
+    list: (params: { startDate: string; endDate: string; source?: ConsumptionSource; categoryId?: number; search?: string; page?: number; pageSize?: number }, context?: ApiRequestContext) => {
+      const q = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate })
+      if (params.source && params.source !== 'all') q.set('source', params.source)
+      if (params.categoryId) q.set('categoryId', String(params.categoryId))
+      if (params.search) q.set('search', params.search)
+      if (params.page) q.set('page', String(params.page))
+      if (params.pageSize) q.set('pageSize', String(params.pageSize))
+      return request<ConsumptionQueryResponse>(`/consumption?${q}`, withRequestContext({}, context))
+    },
   },
 
   installmentPurchases: {

@@ -54,6 +54,9 @@ export interface Installment {
   purchaseDate: string
   createdAt: string
   description: string | null
+  /** 使用者指定的支出類別；null 代表未分類，舊 API 回應可能缺少此欄。 */
+  categoryId?: number | null
+  categoryName?: string | null
   transaction: Transaction | null
   card: CreditCard | null
   payments: InstallmentPayment[]
@@ -94,6 +97,8 @@ export interface InstallmentCommandResponse {
   purchaseDate: string
   createdAt: string
   description: string | null
+  categoryId?: number | null
+  categoryName?: string | null
   transaction: Pick<Transaction, 'id' | 'type' | 'amount' | 'date' | 'description' | 'notes' | 'categoryId' | 'paymentMethodId' | 'createdAt'> | null
   card: Pick<CreditCard, 'id' | 'bankName' | 'lastFourDigits' | 'cardNetwork' | 'statementDay' | 'dueDay' | 'creditLimit'> | null
   payments: InstallmentPayment[]
@@ -131,6 +136,8 @@ export interface StandaloneInstallmentRequest {
   periods: number
   purchaseDate: string
   description: string | null
+  /** 只在使用者選了分類時送出；省略維持未分類與舊冪等雜湊。 */
+  categoryId?: number
 }
 
 export interface UpdateInstallmentScheduleRequest {
@@ -139,6 +146,45 @@ export interface UpdateInstallmentScheduleRequest {
   periods?: number
   purchaseDate?: string
   description?: string | null
+}
+
+export type ConsumptionSource = 'all' | 'ordinary' | 'credit_card'
+
+/** 跨來源消費的單筆來源資料；sourceType 與 sourceId 合起來才是唯一識別。 */
+export interface ConsumptionItem {
+  sourceType: 'ordinary' | 'credit_card'
+  sourceId: number
+  date: string
+  amount: number
+  description: string | null
+  notes: string | null
+  categoryId: number | null
+  categoryName: string | null
+  categorySystemCode: string | null
+  paymentMethodId: number | null
+  paymentMethodName: string | null
+  card: { id: number; bankName: string; lastFourDigits: string } | null
+  transactionId: number | null
+}
+
+/** 消費查詢的涵蓋說明；未分類欄位在舊 API 不存在，缺少時代表不可用而不是零。 */
+export interface ConsumptionCoverage {
+  creditCardCategoriesAvailable: boolean
+  categoryNote: string
+  recognitionNote: string
+  completenessNote: string
+  uncategorizedCount?: number
+  uncategorizedAmount?: number
+}
+
+export interface ConsumptionQueryResponse extends PaginatedResponse<ConsumptionItem> {
+  basis: 'consumption'
+  period: { startDate: string; endDate: string }
+  timeZoneId: string
+  filters: { source: ConsumptionSource; categoryId: number | null; search: string | null }
+  summary: { totalAmount: number; ordinaryAmount: number; creditCardAmount: number; count: number }
+  coverage: ConsumptionCoverage
+  warnings: string[]
 }
 
 export interface CreditCard {

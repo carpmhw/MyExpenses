@@ -9,7 +9,7 @@ namespace MyExpenses.Api.Benchmarks;
 
 /// <summary>
 /// 以固定種子產生消費查詢量測資料：五年分布、普通與刷卡約 7:3，混入收入、卡費、軟刪除、跨期與多重關聯、
-/// 同日同 ID、中文及大小寫混合描述。所有時間欄位皆固定，相同種子與筆數必定產生逐欄相同的資料庫內容。
+/// 同日同 ID、中文及大小寫混合描述，約六成刷卡帶支出類別。所有時間欄位皆固定，相同種子與筆數必定產生逐欄相同的資料庫內容。
 /// </summary>
 public static class ConsumptionDataSeeder
 {
@@ -106,6 +106,8 @@ public static class ConsumptionDataSeeder
         }
 
         var expenses = transactions.Where(item => item.Type == TransactionType.Expense).ToList();
+        // 刷卡分類使用獨立亂數序列：其餘欄位與加入分類前的資料逐欄相同，約六成刷卡有類別、其餘未分類。
+        var categoryRandom = new Random(seed + 1);
         var linkedIds = new List<int>();
         var installments = new List<Installment>(creditCount);
         for (var index = 0; index < creditCount; index++)
@@ -121,6 +123,7 @@ public static class ConsumptionDataSeeder
                 PerPeriod = Math.Round(total / periods, 2),
                 PurchaseDate = FirstDate.AddDays(random.Next(dayCount)),
                 Description = Descriptions[random.Next(Descriptions.Length)],
+                CategoryId = categoryRandom.Next(10) < 6 ? categories[categoryRandom.Next(categories.Count)].Id : null,
                 CreatedAt = FixedCreatedAt,
             };
             if (roll < 30)

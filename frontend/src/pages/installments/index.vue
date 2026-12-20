@@ -2,7 +2,7 @@
 import { ref, computed, inject, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, isRequestCancelled } from '../../api'
-import type { Installment, CreditCard, UnpaidPaymentGroup, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse } from '../../types'
+import type { Installment, Category, CreditCard, UnpaidPaymentGroup, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse } from '../../types'
 import Card from '../../components/ui/Card.vue'
 import Button from '../../components/ui/Button.vue'
 import DataTable from '../../components/ui/DataTable.vue'
@@ -12,6 +12,7 @@ import Input from '../../components/ui/Input.vue'
 import Select from '../../components/ui/Select.vue'
 import Icon from '../../components/ui/Icon.vue'
 import QueryState from '../../components/ui/QueryState.vue'
+import InstallmentCategoryDialog, { type InstallmentCategoryTarget } from '../../components/installments/InstallmentCategoryDialog.vue'
 import { formatMoney } from '../../utils/format'
 import { usePagination } from '../../composables/usePagination'
 import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
@@ -35,6 +36,15 @@ const creditCards = ref<CreditCard[]>([])
 const creditCardLoading = ref(false)
 const creditCardError = ref<string | null>(null)
 const creditCardGuard = createLatestRequestGuard()
+// 分類為選填：載入失敗時仍可建立未分類刷卡，只停用分類選單並提供重試。
+const categories = ref<Category[]>([])
+const categoriesLoading = ref(false)
+const categoriesError = ref<string | null>(null)
+const expenseCategoryOptions = computed(() => categories.value
+  .filter(category => category.type === 'Expense')
+  .map(category => ({ value: category.id, label: category.name })))
+const categoryTarget = ref<InstallmentCategoryTarget | null>(null)
+const categoryDialogOpen = ref(false)
 const pagination = usePagination(1, 15)
 
 
@@ -188,6 +198,7 @@ const form = ref({
   perPeriod: 0,
   purchaseDate: timeZone.getToday(),
   description: '',
+  categoryId: null as number | null,
 })
 
 const formDefault = useFormDefault({
@@ -242,6 +253,7 @@ const columns = [
   { key: 'seq', label: '序號' },
   { key: 'purchaseDate', label: '刷卡日期' },
   { key: 'description', label: '描述' },
+  { key: 'category', label: '分類' },
   { key: 'card', label: '信用卡' },
   { key: 'totalAmount', label: '總金額', align: 'right' as const },
   { key: 'periods', label: '期數' },
@@ -372,6 +384,32 @@ async function fetchCreditCards(signal?: AbortSignal): Promise<boolean> {
   }
 }
 
+/** 載入刷卡表單與補分類使用的類別；失敗只影響分類選單，不阻擋未分類的建立。 */
+async function fetchCategories(): Promise<void> {
+  categoriesLoading.value = true
+  categoriesError.value = null
+  try {
+    categories.value = (await api.categories.list({ pageSize: 999 })).items
+  } catch (error) {
+    if (!isRequestCancelled(error)) categoriesError.value = error instanceof ApiError ? error.userMessage : '分類選項載入失敗，請重試。'
+  } finally {
+    categoriesLoading.value = false
+  }
+}
+
+/** 開啟補分類視窗；只改分類，因此不受金額隱私鎖或已繳期款限制。 */
+function openCategory(item: Installment): void {
+  categoryTarget.value = { id: item.id, description: item.description, categoryId: item.categoryId ?? null }
+  categoryDialogOpen.value = true
+}
+
+/** 補分類成功後重新查詢列表，確保分類欄與篩選結果來自伺服器。 */
+async function handleCategorySaved(): Promise<void> {
+  toast.success('分類已更新')
+  await installmentListQuery.refresh()
+  if (installmentListQuery.status.value === 'stale') toast.error('分類已更新，但信用卡交易列表重新整理失敗')
+}
+
 // 重設 standalone 信用卡交易表單並開始新的邏輯送出。
 function openCreate(): void {
   if (!guardAmountEdit(toast.error)) return
@@ -385,6 +423,7 @@ function openCreate(): void {
     perPeriod: 0,
     purchaseDate: timeZone.getToday(),
     description: '',
+    categoryId: null,
   }
   modalOpen.value = true
   formDefault.begin()
@@ -412,6 +451,7 @@ function openEdit(item: Installment): void {
     perPeriod: item.perPeriod,
     purchaseDate: item.purchaseDate?.slice(0, 10) || timeZone.getToday(),
     description: item.description || '',
+    categoryId: item.categoryId ?? null,
   }
   modalOpen.value = true
 }
@@ -441,6 +481,8 @@ async function save(): Promise<void> {
         periods: form.value.periods,
         purchaseDate: form.value.purchaseDate,
         description: form.value.description,
+        // 未選分類時不送欄位，維持舊冪等雜湊；選了分類則改變內容並取得新的冪等鍵。
+        ...(form.value.categoryId === null ? {} : { categoryId: form.value.categoryId }),
       }
       const idempotencyKey = standaloneInstallmentIdempotency.prepare(createRequest)
       await mutation.submit({ operation: 'create', data: createRequest, idempotencyKey })
@@ -560,7 +602,7 @@ function progressPercent(inst: Installment): number {
 }
 
 onMounted(async () => {
-  await fetchCreditCards()
+  await Promise.all([fetchCreditCards(), fetchCategories()])
 })
 
 useQuickEntryTarget(['creditCard'], () => openCreate())
@@ -772,6 +814,7 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
           <td class="py-3 px-4 text-text-secondary text-sm w-[60px]">{{ (pagination.page.value - 1) * pagination.pageSize.value + idx + 1 }}</td>
           <td class="py-3 px-4 text-text-primary text-sm whitespace-nowrap w-[100px]">{{ formatDate(item.purchaseDate) }}</td>
           <td class="py-3 px-4 text-text-primary text-sm">{{ item.description }}</td>
+          <td class="py-3 px-4 text-sm" :class="item.categoryName ? 'text-text-primary' : 'text-text-tertiary'">{{ item.categoryName ?? '未分類' }}</td>
           <td class="py-3 px-4 text-text-primary text-sm">{{ getCardDisplay(item) }}</td>
           <td class="py-3 px-4 text-text-primary font-bold text-sm w-[130px] text-right">{{ formatMoney(item.totalAmount) }}</td>
            <td class="py-3 px-4 text-text-primary text-sm w-[140px]">{{ formatPeriodLabel(item.periods) }}</td>
@@ -808,6 +851,14 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
                 @click="openSchedule(item)"
               >
                 <Icon name="calendar" :size="16" />
+              </button>
+              <button
+                class="p-1.5 rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors"
+                title="設定分類"
+                :aria-label="`設定 ${item.description} 的分類`"
+                @click="openCategory(item)"
+              >
+                <Icon name="hash" :size="16" />
               </button>
               <button
                 class="p-1.5 rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors"
@@ -890,6 +941,26 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
           <div v-if="!editingItem && formDefault.errorMessage.value" role="status" class="mt-1 text-xs text-color-warning-text">
             {{ formDefault.errorMessage.value }}
             <Button type="button" variant="ghost" :disabled="formDefault.loading.value || saving" @click="formDefault.retry">重試預設設定</Button>
+          </div>
+        </div>
+        <div>
+          <label v-if="!editingItem" for="credit-card-transaction-category" class="block text-sm font-medium text-text-primary mb-1">支出分類（選填）</label>
+          <p v-else class="block text-sm font-medium text-text-primary mb-1">支出分類</p>
+          <Select
+            v-if="!editingItem"
+            id="credit-card-transaction-category"
+            :model-value="form.categoryId ?? ''"
+            :options="expenseCategoryOptions"
+            placeholder="未分類"
+            :disabled="categoriesLoading || Boolean(categoriesError)"
+            @update:model-value="form.categoryId = Number($event) || null"
+          />
+          <p v-else class="text-sm text-text-secondary">
+            {{ editingItem.categoryName ?? '未分類' }}（請在列表使用「設定分類」變更）
+          </p>
+          <div v-if="!editingItem && categoriesError" role="status" class="mt-1 flex items-center gap-2 text-xs text-color-warning-text">
+            <span>{{ categoriesError }}，仍可儲存為未分類。</span>
+            <Button type="button" variant="ghost" :disabled="categoriesLoading" @click="fetchCategories">重試分類選項</Button>
           </div>
         </div>
         <div>
@@ -991,6 +1062,17 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
       </div>
       </QueryState>
     </Modal>
+
+    <InstallmentCategoryDialog
+      :open="categoryDialogOpen"
+      :target="categoryTarget"
+      :categories="categories"
+      :categories-loading="categoriesLoading"
+      :categories-error="categoriesError"
+      @update:open="categoryDialogOpen = $event"
+      @saved="handleCategorySaved"
+      @retry-categories="fetchCategories"
+    />
 
     <ConfirmDialog
       :open="confirmOpen"

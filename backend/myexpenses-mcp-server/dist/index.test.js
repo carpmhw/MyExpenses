@@ -242,6 +242,114 @@ test('credit consumption forwards source filters and preserves complete summary 
     assert.deepEqual(structured(result), { ...payload, status: 'ok' });
     assert.equal(requests.length, 1);
 });
+/** 提供含同名支出、收入分類的參考資料，驗證刷卡分類的歧義與型別限制。 */
+function categorizedReferences(url) {
+    if (url.pathname === '/api/categories') {
+        return Response.json([
+            { id: 7, name: '飲食', type: 'Expense', systemCode: 'food' },
+            { id: 8, name: '其他', type: 'Expense', systemCode: 'other-expense' },
+            { id: 9, name: '其他', type: 'Expense', systemCode: null },
+            { id: 10, name: '薪資', type: 'Income', systemCode: 'salary' },
+        ]);
+    }
+    return references(url);
+}
+// 驗證刷卡準備只在唯一支出分類時固定 ID；未指定不讀分類且維持舊封包，歧義與收入分類要求澄清。
+test('credit purchase preparation fixes a unique expense category and keeps legacy envelopes', async () => {
+    const base = { intent: 'credit_card_purchase', amount: 500, description: '聚餐' };
+    const legacy = await callTool(categorizedReferences, 'prepare_bookkeeping_entry', base);
+    assert.equal(structured(legacy.result).status, 'ready');
+    assert.equal('categoryId' in structured(legacy.result).arguments, false);
+    assert.ok(legacy.requests.every(request => request.url.pathname !== '/api/categories'));
+    for (const selector of [{ category: '飲食' }, { categoryCode: 'food' }, { categoryId: 7 }]) {
+        const { result, requests } = await callTool(categorizedReferences, 'prepare_bookkeeping_entry', { ...base, ...selector });
+        const data = structured(result);
+        assert.equal(data.status, 'ready', JSON.stringify(selector));
+        assert.equal(data.arguments.categoryId, 7);
+        assert.ok(requests.every(request => request.init.method === 'GET'));
+    }
+    const ambiguous = structured((await callTool(categorizedReferences, 'prepare_bookkeeping_entry', { ...base, category: '其他' })).result);
+    assert.equal(ambiguous.status, 'needs_input');
+    assert.deepEqual(ambiguous.candidates.map(item => item.id), [8, 9]);
+    for (const selector of [{ category: '薪資' }, { categoryId: 10 }]) {
+        const income = structured((await callTool(categorizedReferences, 'prepare_bookkeeping_entry', { ...base, ...selector })).result);
+        assert.equal(income.status, 'needs_input');
+        assert.deepEqual(income.fieldErrors, { category: 'type_conflict' });
+    }
+});
+// 驗證建立刷卡時分類只在封包提供時送出，回傳實際分類；舊封包原樣回放，同鍵換分類回衝突。
+test('credit purchase create forwards optional category, replays legacy envelopes and surfaces conflicts', async () => {
+    const canonical = { ...creditCommand, id: 21, perPeriod: 2000, payments: [] };
+    const categorized = await callTool((url, init) => {
+        assert.equal(url.pathname, '/api/installments');
+        assert.equal(JSON.parse(String(init.body)).categoryId, 7);
+        return Response.json({ ...canonical, categoryId: 7, categoryName: '飲食' });
+    }, 'create_credit_card_transaction', { ...creditCommand, categoryId: 7 });
+    const created = structured(categorized.result);
+    assert.equal(created.status, 'created');
+    assert.deepEqual(created.warnings, []);
+    const transaction = created.creditCardTransaction;
+    assert.equal(transaction.categoryId, 7);
+    assert.equal(transaction.categoryName, '飲食');
+    const replay = await callTool((url, init) => {
+        assert.equal('categoryId' in JSON.parse(String(init.body)), false);
+        return Response.json({ ...canonical, categoryId: null, categoryName: null }, { headers: { 'X-Idempotent-Replay': 'true' } });
+    }, 'create_credit_card_transaction', creditCommand);
+    const replayed = structured(replay.result);
+    assert.equal(replayed.status, 'replayed');
+    assert.equal(replayed.creditCardTransaction.categoryId, null);
+    const conflict = await callTool(() => Response.json({ title: 'conflict' }, { status: 409 }), 'create_credit_card_transaction', { ...creditCommand, categoryId: 8 });
+    assert.equal(structured(conflict.result).code, 'conflict');
+    assert.equal(structured(conflict.result).requestId, creditCommand.requestId);
+    assert.equal(conflict.requests.length, 1);
+    const oldBackend = structured((await callTool(() => Response.json(canonical), 'create_credit_card_transaction', { ...creditCommand, categoryId: 7 })).result);
+    assert.equal(oldBackend.status, 'created');
+    assert.equal(oldBackend.creditCardTransaction.categoryAvailable, false);
+    assert.equal(oldBackend.warnings.length, 1);
+    const invalid = await callTool(references, 'create_credit_card_transaction', { ...creditCommand, categoryId: 0 });
+    assert.equal(structured(invalid.result).status, 'error');
+    assert.equal(invalid.requests.length, 0);
+});
+// 驗證刷卡分類查詢轉送來源與分類，保留未分類涵蓋；分類能力宣告缺少涵蓋或 coverage 時拒絕，不補成 0。
+test('consumption forwards credit category filters and requires uncategorized coverage', async () => {
+    const args = { startDate: '2026-09-01', endDate: '2026-09-30', source: 'credit_card', categoryId: 7 };
+    const payload = {
+        items: [{ sourceType: 'credit_card', sourceId: 7, date: '2026-09-06', amount: 500, description: '聚餐', categoryId: 7, categoryName: '飲食', categorySystemCode: 'food' }],
+        total: 1, page: 1, pageSize: 20, basis: 'consumption', period: { startDate: args.startDate, endDate: args.endDate }, timeZoneId: 'Asia/Taipei',
+        filters: { source: 'credit_card', categoryId: 7, search: null },
+        summary: { totalAmount: 500, ordinaryAmount: 0, creditCardAmount: 500, count: 1 },
+        coverage: { creditCardCategoriesAvailable: true, categoryNote: '未分類不推測', recognitionNote: '購買日全額', completenessNote: '僅已記錄資料', uncategorizedCount: 1, uncategorizedAmount: 200 },
+        warnings: [],
+    };
+    const { result, requests } = await callTool(url => {
+        assert.deepEqual(Object.fromEntries(url.searchParams), { startDate: args.startDate, endDate: args.endDate, source: 'credit_card', categoryId: '7' });
+        return Response.json(payload);
+    }, 'search_consumption', args);
+    assert.deepEqual(structured(result), { ...payload, status: 'ok' });
+    assert.match(String(result.content[0].text), /未分類信用卡消費 1 筆 200 元（不在此分類結果內）/);
+    assert.equal(requests.length, 1);
+    const { uncategorizedCount: _count, uncategorizedAmount: _amount, ...withoutUncategorized } = payload.coverage;
+    const { coverage: _coverage, ...withoutCoverage } = payload;
+    for (const body of [{ ...payload, coverage: withoutUncategorized }, withoutCoverage]) {
+        const missing = await callTool(() => Response.json(body), 'search_consumption', args);
+        assert.equal(structured(missing.result).status, 'error');
+        assert.equal(structured(missing.result).code, 'invalid_api_response');
+    }
+    const legacy = await callTool(() => Response.json({ ...payload, coverage: { ...withoutUncategorized, creditCardCategoriesAvailable: false } }), 'search_consumption', args);
+    assert.equal(structured(legacy.result).status, 'ok');
+    assert.match(String(legacy.result.content[0].text), /後端未提供信用卡分類/);
+});
+// 驗證刷卡明細回傳實際分類；舊後端缺少分類欄位時標示不可用而非已確認未分類。
+test('credit card details expose actual category and flag legacy responses', async () => {
+    const canonical = { ...creditCommand, id: 9, perPeriod: 2000, payments: [] };
+    for (const [body, available, categoryId] of [[{ ...canonical, categoryId: 7, categoryName: '飲食' }, true, 7], [{ ...canonical, categoryId: null, categoryName: null }, true, null], [canonical, false, null]]) {
+        const data = structured((await callTool(() => Response.json(body), 'get_credit_card_transaction', { sourceId: 9 })).result);
+        const transaction = data.transaction;
+        assert.equal(data.sourceType, 'credit_card');
+        assert.equal(transaction.categoryId, categoryId);
+        assert.equal(transaction.categoryAvailable, available);
+    }
+});
 // 驗證相同數字 ID 仍依來源呼叫不同明細 API，不互相覆蓋身份。
 test('equal numeric source IDs route to distinct ordinary and credit details', async () => {
     for (const [name, args, path, source] of [
@@ -377,7 +485,7 @@ test('reference names and codes resolve the same identity', async () => {
 });
 // 驗證明確輸入不被靜默捨棄或誤套預設。
 test('unknown fields, null selectors and per-period ambiguity cannot prepare or write', async () => {
-    for (const extra of [{ typo: 1 }, { category: null }, { date: null }, { notes: 123 }, { card: '' }, { perPeriodAmount: 2000 }, { amount: 2000, totalAmount: 24000 }, { category: 'food' }]) {
+    for (const extra of [{ typo: 1 }, { category: null }, { date: null }, { notes: 123 }, { card: '' }, { perPeriodAmount: 2000 }, { amount: 2000, totalAmount: 24000 }, { category: 'unknown' }, { categoryId: 999 }, { categoryId: null }, { paymentMethod: 'cash' }]) {
         const { result, requests } = await callTool(references, 'prepare_bookkeeping_entry', {
             intent: 'credit_card_purchase', amount: 24000, description: '手機', ...extra,
         });

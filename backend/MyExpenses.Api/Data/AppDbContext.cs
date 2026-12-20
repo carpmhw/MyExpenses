@@ -172,6 +172,11 @@ public class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(i => i.CardId)
                 .OnDelete(DeleteBehavior.SetNull);
+            // 使用中的類別不可直接刪除，避免默默清空已補登的刷卡分類。
+            e.HasOne(i => i.Category)
+                .WithMany()
+                .HasForeignKey(i => i.CategoryId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<InstallmentPayment>(e =>
