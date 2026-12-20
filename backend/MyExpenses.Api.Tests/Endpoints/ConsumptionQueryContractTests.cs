@@ -394,6 +394,247 @@ public class ConsumptionQueryContractTests
         Assert.Equal(1250m, body.RootElement.GetProperty("summary").GetProperty("totalAmount").GetDecimal());
     }
 
+    /// <summary>驗證歷史關聯端跨月時，普通交易在任何期間與來源篩選下都不會回補，信用端保留關聯識別碼。</summary>
+    [Fact]
+    public async Task GetConsumption_LinkedTransactionStaysExcludedAcrossPeriodsAndSources()
+    {
+        await using var app = await CreateAppAsync();
+        var linked = await app.SeedLinkedInstallmentAsync(
+            500m,
+            new DateOnly(2026, 10, 5),
+            new DateOnly(2026, 9, 28),
+            "跨月複合");
+
+        foreach (var query in new[]
+        {
+            "startDate=2026-09-01&endDate=2026-09-30",
+            "startDate=2026-09-01&endDate=2026-09-30&source=ordinary",
+            $"startDate=2026-09-01&endDate=2026-09-30&source=ordinary&categoryId={app.CategoryId}&search=跨月",
+        })
+        {
+            using var body = await GetJsonAsync(app, query);
+            Assert.Equal(0, body.RootElement.GetProperty("total").GetInt32());
+        }
+
+        using var october = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-10-31");
+        var item = Assert.Single(october.RootElement.GetProperty("items").EnumerateArray());
+        Assert.Equal("credit_card", item.GetProperty("sourceType").GetString());
+        Assert.Equal(linked.InstallmentId, item.GetProperty("sourceId").GetInt32());
+        Assert.Equal(linked.TransactionId, item.GetProperty("transactionId").GetInt32());
+        Assert.Equal("2026-10-05", item.GetProperty("date").GetString());
+    }
+
+    /// <summary>驗證多重關聯警告依全域資料產生，不受期間、來源、分類或搜尋影響，且內容與順序固定。</summary>
+    [Fact]
+    public async Task GetConsumption_ReportsGlobalMultipleLinkWarningsRegardlessOfFilters()
+    {
+        await using var app = await CreateAppAsync();
+        var first = await app.SeedLinkedInstallmentAsync(600m, new DateOnly(2025, 1, 5), new DateOnly(2025, 1, 5), "舊關聯");
+        var second = await app.SeedLinkedInstallmentAsync(700m, new DateOnly(2025, 2, 5), new DateOnly(2025, 2, 5), "另一關聯");
+        await app.SeedInstallmentForExistingTransactionAsync(second.TransactionId, 10m, new DateOnly(2025, 2, 6), "重複二");
+        await app.SeedInstallmentForExistingTransactionAsync(first.TransactionId, 20m, new DateOnly(2025, 1, 6), "重複一");
+        await app.SeedInstallmentForExistingTransactionAsync(first.TransactionId, 30m, new DateOnly(2025, 1, 7), "重複一之二");
+        await app.SeedLinkedInstallmentAsync(800m, new DateOnly(2025, 3, 5), new DateOnly(2025, 3, 5), "單一關聯");
+        await app.SoftDeleteTransactionAsync(first.TransactionId);
+        var expected = new[]
+        {
+            $"Transaction {first.TransactionId} is referenced by multiple installment records",
+            $"Transaction {second.TransactionId} is referenced by multiple installment records",
+        };
+
+        foreach (var query in new[]
+        {
+            "startDate=2026-09-01&endDate=2026-09-30",
+            "startDate=2026-09-01&endDate=2026-09-30&source=ordinary",
+            "startDate=2026-09-01&endDate=2026-09-30&source=credit_card&search=不存在",
+            $"startDate=2025-01-01&endDate=2025-12-31&categoryId={app.CategoryId}&page=99",
+        })
+        {
+            using var body = await GetJsonAsync(app, query);
+            Assert.Equal(expected, body.RootElement.GetProperty("warnings").EnumerateArray()
+                .Select(warning => warning.GetString()).ToArray());
+        }
+    }
+
+    /// <summary>驗證搜尋以修剪後文字做不分大小寫比對，普通端涵蓋描述與備註，信用端只比對描述。</summary>
+    [Fact]
+    public async Task GetConsumption_SearchIsTrimmedCaseInsensitiveAndSourceAware()
+    {
+        await using var app = await CreateAppAsync();
+        var description = await app.SeedOrdinaryExpenseAsync(10m, new DateOnly(2026, 9, 1), "Morning COFFEE");
+        var notes = await app.SeedOrdinaryExpenseAsync(20m, new DateOnly(2026, 9, 2), "早餐", app.CategoryId, "with coffee beans");
+        var credit = await app.SeedInstallmentAsync(30m, 1, new DateOnly(2026, 9, 3), "CoFfEe 機");
+        await app.SeedOrdinaryExpenseAsync(40m, new DateOnly(2026, 9, 4), "茶飲");
+        await app.SeedInstallmentAsync(50m, 1, new DateOnly(2026, 9, 5), "其他刷卡");
+
+        using var body = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30&search=%20%20cOfFeE%20");
+
+        Assert.Equal(
+            new[] { $"credit_card:{credit}", $"ordinary:{notes}", $"ordinary:{description}" },
+            ReadItemKeys(body));
+        Assert.Equal("cOfFeE", body.RootElement.GetProperty("filters").GetProperty("search").GetString());
+        var summary = body.RootElement.GetProperty("summary");
+        Assert.Equal(60m, summary.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(30m, summary.GetProperty("ordinaryAmount").GetDecimal());
+        Assert.Equal(30m, summary.GetProperty("creditCardAmount").GetDecimal());
+
+        using var chinese = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30&search=茶");
+        Assert.Single(chinese.RootElement.GetProperty("items").EnumerateArray());
+        using var blank = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30&search=%20%20");
+        Assert.Equal(5, blank.RootElement.GetProperty("total").GetInt32());
+        Assert.Equal(JsonValueKind.Null, blank.RootElement.GetProperty("filters").GetProperty("search").ValueKind);
+    }
+
+    /// <summary>驗證卡費繳款在搜尋、來源與分類篩選下都不會進入消費結果。</summary>
+    [Fact]
+    public async Task GetConsumption_ExcludesRepaymentUnderEveryFilter()
+    {
+        await using var app = await CreateAppAsync();
+        var living = await app.SeedCategoryAsync("生活", "living");
+        var kept = await app.SeedOrdinaryExpenseAsync(100m, new DateOnly(2026, 9, 5), "信用卡年費", living);
+        await app.SeedOrdinaryExpenseAsync(3000m, new DateOnly(2026, 9, 6), "繳信用卡帳單", living);
+
+        foreach (var query in new[]
+        {
+            "startDate=2026-09-01&endDate=2026-09-30&search=信用卡",
+            "startDate=2026-09-01&endDate=2026-09-30&source=ordinary",
+            $"startDate=2026-09-01&endDate=2026-09-30&categoryId={living}",
+        })
+        {
+            using var body = await GetJsonAsync(app, query);
+            Assert.Equal(new[] { $"ordinary:{kept}" }, ReadItemKeys(body));
+            Assert.Equal(100m, body.RootElement.GetProperty("summary").GetProperty("totalAmount").GetDecimal());
+        }
+    }
+
+    /// <summary>驗證摘要以 decimal 精確累計小數，不產生二進位浮點誤差，且各來源小計一致。</summary>
+    [Fact]
+    public async Task GetConsumption_SummaryUsesExactDecimalArithmetic()
+    {
+        await using var app = await CreateAppAsync();
+        foreach (var amount in new[] { 0.1m, 0.2m, 33.33m })
+            await app.SeedOrdinaryExpenseAsync(amount, new DateOnly(2026, 9, 5), "小數");
+        await app.SeedInstallmentAsync(66.67m, 1, new DateOnly(2026, 9, 5), "小數刷卡");
+        await app.SeedInstallmentAsync(0.01m, 1, new DateOnly(2026, 9, 6), "一分");
+
+        using var body = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30&pageSize=1");
+
+        var summary = body.RootElement.GetProperty("summary");
+        Assert.Equal("100.31", summary.GetProperty("totalAmount").GetRawText());
+        Assert.Equal("33.63", summary.GetProperty("ordinaryAmount").GetRawText());
+        Assert.Equal("66.68", summary.GetProperty("creditCardAmount").GetRawText());
+        Assert.Equal(5, summary.GetProperty("count").GetInt32());
+        Assert.Equal(5, body.RootElement.GetProperty("total").GetInt32());
+    }
+
+    /// <summary>驗證普通與信用卡項目逐欄輸出，包含分類、付款方式、卡片與空值欄位。</summary>
+    [Fact]
+    public async Task GetConsumption_ReturnsEveryItemFieldForBothSources()
+    {
+        await using var app = await CreateAppAsync();
+        var ordinary = await app.SeedOrdinaryExpenseAsync(123.45m, new DateOnly(2026, 9, 5), "午餐", app.CategoryId, "同事聚餐");
+        var credit = await app.SeedInstallmentAsync(999.99m, 3, new DateOnly(2026, 9, 5), "家電");
+
+        using var body = await GetJsonAsync(app, "startDate=2026-09-01&endDate=2026-09-30");
+
+        var items = body.RootElement.GetProperty("items").EnumerateArray().Select(item => item.GetRawText()).ToArray();
+        Assert.Equal(
+            $$"""{"sourceType":"credit_card","sourceId":{{credit}},"date":"2026-09-05","amount":999.99,"description":"家電","notes":null,"categoryId":null,"categoryName":null,"categorySystemCode":null,"paymentMethodId":null,"paymentMethodName":null,"card":{"id":{{app.CardId}},"bankName":"測試銀行","lastFourDigits":"1234"},"transactionId":null}""",
+            items[0]);
+        Assert.Equal(
+            $$"""{"sourceType":"ordinary","sourceId":{{ordinary}},"date":"2026-09-05","amount":123.45,"description":"午餐","notes":"同事聚餐","categoryId":{{app.CategoryId}},"categoryName":"其他","categorySystemCode":"other-expense","paymentMethodId":{{app.CashPaymentMethodId}},"paymentMethodName":"現金","card":null,"transactionId":{{ordinary}}}""",
+            items[1]);
+        Assert.Equal(2, items.Length);
+    }
+
+    /// <summary>驗證查詢遵循已取消的 token，不會繼續讀取資料。</summary>
+    [Fact]
+    public async Task QueryAsync_HonorsCancelledToken()
+    {
+        await using var app = await CreateAppAsync();
+        await app.SeedOrdinaryExpenseAsync(100m, new DateOnly(2026, 9, 5), "取消測試");
+        await using var scope = app.App.Services.CreateAsyncScope();
+        var service = scope.ServiceProvider.GetRequiredService<ConsumptionQueryService>();
+        using var cancellation = new CancellationTokenSource();
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.QueryAsync(
+            new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 30), null, null, null, null, null, cancellation.Token));
+    }
+
+    /// <summary>
+    /// 驗證整次查詢共用同一快照：第一條 SQL 完成後另一連線嘗試寫入，必須等到查詢結束才能提交，
+    /// 因此本次回應的項目、總數與摘要彼此一致，下一次查詢才看得到新資料。
+    /// </summary>
+    [Fact]
+    public async Task QueryAsync_KeepsOneSnapshotWhileConcurrentWriteWaits()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"consumption-snapshot-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={path};Pooling=False";
+        try
+        {
+            var plainOptions = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connectionString).Options;
+            int categoryId;
+            int cardId;
+            await using (var setup = new AppDbContext(plainOptions))
+            {
+                await setup.Database.EnsureCreatedAsync();
+                var category = new Category { Name = "其他", Type = CategoryType.Expense, SystemCode = "other-expense" };
+                var card = new CreditCard { BankName = "測試銀行", LastFourDigits = "1234", StatementDay = 15, DueDay = 23 };
+                setup.AddRange(category, card);
+                await setup.SaveChangesAsync();
+                setup.Transactions.Add(new Transaction { Type = TransactionType.Expense, Amount = 100m, Date = new DateOnly(2026, 9, 5), Description = "既有", CategoryId = category.Id });
+                setup.Installments.Add(new Installment { CardId = card.Id, TotalAmount = 200m, Periods = 1, PerPeriod = 200m, PurchaseDate = new DateOnly(2026, 9, 6), Description = "既有刷卡" });
+                await setup.SaveChangesAsync();
+                (categoryId, cardId) = (category.Id, card.Id);
+            }
+
+            var interceptor = new ConcurrentWriteInterceptor(() =>
+            {
+                using var writer = new AppDbContext(plainOptions);
+                writer.Transactions.Add(new Transaction { Type = TransactionType.Expense, Amount = 50m, Date = new DateOnly(2026, 9, 7), Description = "並行寫入", CategoryId = categoryId });
+                writer.Installments.Add(new Installment { CardId = cardId, TotalAmount = 70m, Periods = 1, PerPeriod = 70m, PurchaseDate = new DateOnly(2026, 9, 8), Description = "並行刷卡" });
+                writer.SaveChanges();
+            });
+            await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(connectionString)
+                .AddInterceptors(interceptor)
+                .Options);
+            var service = new ConsumptionQueryService(db, new TimeZoneService(
+                Microsoft.Extensions.Options.Options.Create(new TimeZoneOptions { Default = "Asia/Taipei" })));
+
+            var during = await service.QueryAsync(new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 30), null, null, null, 1, 1);
+            Assert.True(interceptor.WriteWasBlocked);
+            await interceptor.WriteTask!;
+            var after = await service.QueryAsync(new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 30), null, null, null, 1, 1);
+
+            Assert.Equal((2, 300m, 100m, 200m), (during.Total, during.Summary.TotalAmount, during.Summary.OrdinaryAmount, during.Summary.CreditCardAmount));
+            Assert.Equal(new DateOnly(2026, 9, 6), Assert.Single(during.Items).Date);
+            Assert.Equal((4, 420m), (after.Total, after.Summary.TotalAmount));
+            Assert.Equal(new DateOnly(2026, 9, 8), Assert.Single(after.Items).Date);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            File.Delete(path);
+        }
+    }
+
+    /// <summary>以指定 query string 呼叫 consumption endpoint，確認成功後回傳 JSON 文件。</summary>
+    private static async Task<JsonDocument> GetJsonAsync(TestApp app, string query)
+    {
+        var response = await app.Client.GetAsync($"/api/consumption?{query}");
+        var content = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, $"Expected OK for {query}, got {response.StatusCode}: {content}");
+        return JsonDocument.Parse(content);
+    }
+
+    /// <summary>讀取當頁項目的「來源:識別碼」順序，供排序與篩選斷言使用。</summary>
+    private static string[] ReadItemKeys(JsonDocument body)
+        => body.RootElement.GetProperty("items").EnumerateArray()
+            .Select(item => $"{item.GetProperty("sourceType").GetString()}:{item.GetProperty("sourceId").GetInt32()}")
+            .ToArray();
+
     /// <summary>讀取 consumption 回應中的完整摘要金額。</summary>
     private static async Task<decimal> ReadSummaryAmountAsync(HttpResponseMessage response)
     {
@@ -451,6 +692,34 @@ public class ConsumptionQueryContractTests
             await db.SaveChangesAsync();
             await app.StartAsync();
             return new TestApp(app, connection, category.Id, cash.Id, card.Id);
+        }
+    }
+
+    /// <summary>
+    /// 在查詢的第一條 SQL 讀取完成後，於背景以另一連線執行寫入，並短暫等待它是否能在查詢期間提交。
+    /// 只觸發一次；等待逾時代表寫入被查詢快照擋住，查詢結束後再由測試等待寫入完成。
+    /// </summary>
+    private sealed class ConcurrentWriteInterceptor(Action write) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        /// <summary>背景寫入工作；尚未觸發時為 null。</summary>
+        public Task? WriteTask { get; private set; }
+
+        /// <summary>寫入是否在查詢進行中被擋住。</summary>
+        public bool WriteWasBlocked { get; private set; }
+
+        /// <summary>第一條 SQL 讀取結束後觸發並行寫入。</summary>
+        public override ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
+            System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            System.Data.Common.DbDataReader result,
+            CancellationToken cancellationToken = default)
+        {
+            if (WriteTask is null)
+            {
+                WriteTask = Task.Run(write);
+                WriteWasBlocked = !WriteTask.Wait(TimeSpan.FromMilliseconds(500));
+            }
+            return base.ReaderExecutedAsync(command, eventData, result, cancellationToken);
         }
     }
 
@@ -553,12 +822,12 @@ public class ConsumptionQueryContractTests
             return category.Id;
         }
 
-        /// <summary>新增一筆獨立信用卡消費 fixture。</summary>
-        public async Task SeedInstallmentAsync(decimal amount, int periods, DateOnly date, string description)
+        /// <summary>新增一筆獨立信用卡消費 fixture 並回傳分期識別碼。</summary>
+        public async Task<int> SeedInstallmentAsync(decimal amount, int periods, DateOnly date, string description)
         {
             await using var scope = App.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.Installments.Add(new Installment
+            var installment = new Installment
             {
                 CardId = CardId,
                 TotalAmount = amount,
@@ -566,8 +835,10 @@ public class ConsumptionQueryContractTests
                 PerPeriod = amount / periods,
                 PurchaseDate = date,
                 Description = description,
-            });
+            };
+            db.Installments.Add(installment);
             await db.SaveChangesAsync();
+            return installment.Id;
         }
 
         /// <summary>新增一筆帶歷史普通交易關聯的複合 consumption fixture。</summary>

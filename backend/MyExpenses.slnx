@@ -1,4 +1,5 @@
 <Solution>
   <Project Path="MyExpenses.Api/MyExpenses.Api.csproj" />
+  <Project Path="MyExpenses.Api.Benchmarks/MyExpenses.Api.Benchmarks.csproj" />
   <Project Path="MyExpenses.Api.Tests/MyExpenses.Api.Tests.csproj" />
 </Solution>
