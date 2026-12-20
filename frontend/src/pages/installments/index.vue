@@ -2,7 +2,7 @@
 import { ref, computed, inject, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, api, isRequestCancelled } from '../../api'
-import type { Installment, Category, CreditCard, UnpaidPaymentGroup, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse } from '../../types'
+import type { Installment, Category, CreditCard, UnpaidPaymentGroup, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse, TransactionTemplate } from '../../types'
 import Card from '../../components/ui/Card.vue'
 import Button from '../../components/ui/Button.vue'
 import DataTable from '../../components/ui/DataTable.vue'
@@ -26,7 +26,9 @@ import { createIdempotencyKeyState } from '../../utils/idempotency'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
 import { useFormDefault } from '../../composables/useFormDefault'
-import { requestCardPayment, useQuickEntryTarget } from '../../composables/useQuickEntry'
+import { requestCardPayment, useQuickEntryTarget, type QuickEntryKind } from '../../composables/useQuickEntry'
+import SaveTemplateDialog from '../../components/transactions/SaveTemplateDialog.vue'
+import { templateDraftFromCard, type TemplateDraft } from '../../utils/transactionTemplate'
 import { createLatestRequestGuard } from '../../utils/latestRequest'
 
 const toast = inject<{ success: (m: string) => void; error: (m: string) => void }>('toast')!
@@ -212,6 +214,17 @@ const formDefault = useFormDefault({
 })
 // 即使由儲存成功或其他途徑關閉，也不得再接受舊預設回應。
 watch(modalOpen, open => { if (!open) formDefault.close() }, { flush: 'sync' })
+// 新草稿需使用者注意的事項，例如範本指定的卡片或分類已失效。
+const draftNotices = ref<string[]>([])
+// 使用者是否實際改過草稿；程式套用的預設或範本不算。
+const draftDirty = ref(false)
+const saveTemplateOpen = ref(false)
+const templateDraft = ref<TemplateDraft | null>(null)
+const replaceConfirmOpen = ref(false)
+let pendingReplace: (() => void) | null = null
+// 每次開啟表單都遞增；套用範本需等參考資料，等待期間若已開啟其他表單則放棄套用。
+let draftSession = 0
+let referenceLoad: Promise<unknown> = Promise.resolve()
 
 const scheduleOpen = ref(false)
 
@@ -302,6 +315,11 @@ const formErrors = computed(() => {
   if (!form.value.cardId) errs.cardId = '請選擇信用卡'
   if (!form.value.purchaseDate) errs.purchaseDate = '請選擇刷卡日期'
   if (!form.value.description?.trim()) errs.description = '請填寫交易描述'
+  // 範本帶入的分類可能已刪除；保留原 ID 擋下送出，由使用者重選或明確改為未分類，不默默清空。
+  if (!editingItem.value && form.value.categoryId !== null && !categoriesLoading.value && !categoriesError.value
+    && !categories.value.some(category => category.id === form.value.categoryId && category.type === 'Expense')) {
+    errs.categoryId = '分類已失效，請重新選擇或改為未分類'
+  }
   return errs
 })
 
@@ -410,9 +428,12 @@ async function handleCategorySaved(): Promise<void> {
   if (installmentListQuery.status.value === 'stale') toast.error('分類已更新，但信用卡交易列表重新整理失敗')
 }
 
-// 重設 standalone 信用卡交易表單並開始新的邏輯送出。
-function openCreate(): void {
-  if (!guardAmountEdit(toast.error)) return
+/**
+ * 開啟全新的刷卡新增草稿並開始新的邏輯送出；日期一律為業務今日，不帶交易關聯或冪等鍵。
+ * 只有卡片未指定時才讀取預設卡；已指定（含已失效）時關閉舊的預設查詢，避免遲到的預設覆蓋。
+ */
+function showCreateForm(values: Partial<typeof form.value>, notices: string[], useDefaultCard: boolean): void {
+  draftSession++
   standaloneInstallmentIdempotency.clear()
   editingItem.value = null
   form.value = {
@@ -424,9 +445,78 @@ function openCreate(): void {
     purchaseDate: timeZone.getToday(),
     description: '',
     categoryId: null,
+    ...values,
   }
+  draftNotices.value = notices
+  draftDirty.value = false
   modalOpen.value = true
-  formDefault.begin()
+  if (useDefaultCard) formDefault.begin()
+  else formDefault.close()
+}
+
+// 重設 standalone 信用卡交易表單並開始新的邏輯送出。
+function openCreate(): void {
+  if (!guardAmountEdit(toast.error)) return
+  showCreateForm({}, [], true)
+}
+
+/**
+ * 以刷卡範本開啟新草稿。等卡片與分類載入後才解析參照，才能分辨未指定與已失效；
+ * 卡片清單載入失敗時不開啟半套草稿。失效卡片清空要求重選，失效分類保留原 ID 由驗證擋下。
+ */
+async function openTemplate(template: TransactionTemplate): Promise<void> {
+  if (!guardAmountEdit(toast.error)) return
+  const session = ++draftSession
+  await referenceLoad
+  if (session !== draftSession) return
+  if (creditCardError.value) {
+    toast.error('信用卡選項載入失敗，未套用範本；請稍後再從快速新增選擇範本。')
+    return
+  }
+  const notices: string[] = []
+  const cardId = template.cardId === null ? null : creditCards.value.find(card => card.id === template.cardId)?.id ?? null
+  if (template.cardId !== null && cardId === null) notices.push('範本指定的信用卡已失效，請重新選擇。')
+  if (template.categoryId !== null && !categoriesError.value
+    && !categories.value.some(category => category.id === template.categoryId && category.type === 'Expense')) {
+    notices.push('範本指定的分類已失效，請重新選擇或改為未分類。')
+  }
+  showCreateForm({
+    cardId,
+    totalAmount: template.amount ?? 0,
+    periods: template.periods ?? 3,
+    description: template.description ?? '',
+    categoryId: template.categoryId,
+  }, notices, template.cardId === null)
+}
+
+/** 快速新增的入口；表單已開啟且使用者改過內容時，先確認是否捨棄，不默默覆蓋手動輸入。 */
+function handleQuickEntry(_kind: QuickEntryKind, template: TransactionTemplate | null): void {
+  const open = () => template ? void openTemplate(template) : openCreate()
+  if (modalOpen.value && !editingItem.value && draftDirty.value) {
+    pendingReplace = open
+    replaceConfirmOpen.value = true
+    return
+  }
+  open()
+}
+
+/** 使用者確認捨棄目前草稿後，才開啟新的草稿。 */
+function confirmReplaceDraft(): void {
+  const open = pendingReplace
+  pendingReplace = null
+  replaceConfirmOpen.value = false
+  open?.()
+}
+
+/** 從刷卡表單另存範本：只保存可重用欄位，不影響這次草稿或其冪等鍵。 */
+function openSaveTemplate(): void {
+  templateDraft.value = templateDraftFromCard(form.value)
+  saveTemplateOpen.value = true
+}
+
+/** 範本儲存成功的回饋與記帳結果分開呈現，明確告知未建立交易。 */
+function handleTemplateSaved(template: TransactionTemplate): void {
+  toast.success(`已儲存範本「${template.name}」，尚未建立交易`)
 }
 
 // 關閉信用卡交易表單時捨棄本次開啟期間的冪等命令狀態。
@@ -438,6 +528,8 @@ function handleModalOpenChange(open: boolean): void {
 // 補齊歷史卡片選項與付款預覽，再載入編輯表單，不先進行 optimistic 變更。
 function openEdit(item: Installment): void {
   if (!guardAmountEdit(toast.error)) return
+  draftSession++
+  draftNotices.value = []
   formDefault.close()
   if (item.card?.id === item.cardId && !creditCards.value.some(card => card.id === item.cardId)) {
     creditCards.value.push(item.card)
@@ -602,10 +694,11 @@ function progressPercent(inst: Installment): number {
 }
 
 onMounted(async () => {
-  await Promise.all([fetchCreditCards(), fetchCategories()])
+  referenceLoad = Promise.all([fetchCreditCards(), fetchCategories()])
+  await referenceLoad
 })
 
-useQuickEntryTarget(['creditCard'], () => openCreate())
+useQuickEntryTarget(['creditCard'], handleQuickEntry)
 </script>
 
 <template>
@@ -890,7 +983,10 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
     </Card>
 
     <Modal :open="modalOpen" :title="editingItem ? '編輯信用卡交易' : '新增信用卡交易'" @update:open="handleModalOpenChange">
-      <form class="space-y-4" @submit.prevent="save">
+      <form class="space-y-4" @submit.prevent="save" @input="draftDirty = true">
+        <div v-if="!editingItem && draftNotices.length > 0" role="status" class="rounded-lg border border-color-warning-text/40 bg-color-warning-bg px-3 py-2 text-sm text-color-warning-text">
+          <p v-for="notice in draftNotices" :key="notice">{{ notice }}</p>
+        </div>
         <div>
           <label for="credit-card-transaction-description" class="block text-sm font-medium text-text-primary mb-1">交易描述</label>
           <Input id="credit-card-transaction-description" v-model="form.description" :error="formErrors.description" />
@@ -952,6 +1048,7 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
             :model-value="form.categoryId ?? ''"
             :options="expenseCategoryOptions"
             placeholder="未分類"
+            :error="formErrors.categoryId"
             :disabled="categoriesLoading || Boolean(categoriesError)"
             @update:model-value="form.categoryId = Number($event) || null"
           />
@@ -987,12 +1084,25 @@ useQuickEntryTarget(['creditCard'], () => openCreate())
             </div>
           </div>
         </div>
-        <div class="flex justify-end gap-3 pt-2">
+        <div class="flex flex-wrap justify-end gap-3 pt-2">
+          <Button variant="ghost" type="button" class="mr-auto" :disabled="saving" @click="openSaveTemplate">另存為範本</Button>
           <Button variant="ghost" type="button" @click="handleModalOpenChange(false)">取消</Button>
           <Button type="submit" :loading="saving">儲存</Button>
         </div>
       </form>
     </Modal>
+
+    <SaveTemplateDialog v-model:open="saveTemplateOpen" :draft="templateDraft" @saved="handleTemplateSaved" />
+
+    <ConfirmDialog
+      :open="replaceConfirmOpen"
+      title="捨棄目前的草稿？"
+      description="目前的新增表單有尚未儲存的修改，開啟新的草稿會捨棄這些內容。"
+      confirm-text="捨棄並開啟"
+      variant="warning"
+      @update:open="replaceConfirmOpen = $event"
+      @confirm="confirmReplaceDraft"
+    />
 
     <Modal :open="scheduleOpen" title="付款時程" size="lg" @update:open="scheduleOpen = $event">
       <QueryState

@@ -53,6 +53,12 @@ public class AppDbContext : DbContext
             {
                 nameof(Withdrawal.Description),
             },
+            [typeof(TransactionTemplate)] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                nameof(TransactionTemplate.Name),
+                nameof(TransactionTemplate.Description),
+                nameof(TransactionTemplate.Notes),
+            },
             [typeof(PaymentMethod)] = new HashSet<string>(StringComparer.Ordinal)
             {
                 nameof(PaymentMethod.Name),
@@ -108,6 +114,7 @@ public class AppDbContext : DbContext
     public DbSet<PeriodSummaryReport> PeriodSummaryReports => Set<PeriodSummaryReport>();
     public DbSet<PeriodSummarySettings> PeriodSummarySettings => Set<PeriodSummarySettings>();
     public DbSet<PeriodSummaryGenerationAttempt> PeriodSummaryGenerationAttempts => Set<PeriodSummaryGenerationAttempt>();
+    public DbSet<TransactionTemplate> TransactionTemplates => Set<TransactionTemplate>();
 
     /// <summary>Normalizes allowlisted tracked strings before synchronously saving changes.</summary>
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -502,6 +509,18 @@ public class AppDbContext : DbContext
             entity.HasIndex(e => new { e.PeriodType, e.Year })
                 .IsUnique()
                 .HasFilter("Month IS NULL");
+        });
+
+        // 範本參照刻意不設外鍵：不得阻止參照資料刪除，失效由讀取時判定。
+        modelBuilder.Entity<TransactionTemplate>(e =>
+        {
+            e.ToTable("TransactionTemplates");
+            e.Property(t => t.Name).HasMaxLength(100).IsRequired();
+            e.Property(t => t.Kind).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(t => t.Amount).HasColumnType("decimal(18,2)");
+            e.Property(t => t.Description).HasMaxLength(500);
+            e.Property(t => t.Notes).HasMaxLength(1000);
+            e.HasIndex(t => t.Name);
         });
 
         modelBuilder.Entity<PeriodSummarySettings>(entity =>

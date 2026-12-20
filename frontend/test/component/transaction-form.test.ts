@@ -239,8 +239,8 @@ describe('transaction form interaction contract', () => {
     wrapper.unmount()
   })
 
-  it('preserves the form and explains an uncertain ordinary transaction outcome', async () => {
-    vi.spyOn(api.transactions, 'create').mockRejectedValue(new Error('network interrupted'))
+  it('preserves the form and offers a same-key retry for an uncertain ordinary transaction outcome', async () => {
+    const create = vi.spyOn(api.transactions, 'create').mockRejectedValue(new Error('network interrupted'))
     const { wrapper, dialog } = await openTransactionForm()
     fillOrdinaryExpense(dialog)
 
@@ -251,9 +251,15 @@ describe('transaction form interaction contract', () => {
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
     expect(document.body.textContent).toContain('無法確認交易是否已建立')
     expect(document.body.textContent).toContain('重新整理交易列表')
-    expect(document.body.textContent).not.toContain('可使用相同資料安全重試')
+    // 內容鎖定，只能以原內容重試；冪等鍵讓伺服器回放而不重複建立。
     expect(document.body.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
-    expect(document.body.querySelector<HTMLInputElement>('#transaction-amount')?.disabled).toBe(true)
+    expect(document.body.querySelector<HTMLInputElement>('[role="dialog"] #transaction-amount')?.disabled).toBe(true)
+    const retry = [...document.body.querySelectorAll('button')].find(button => button.textContent?.trim() === '以原內容重試')!
+    retry.click()
+    await flushPromises()
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
     wrapper.unmount()
   })
 

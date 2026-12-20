@@ -1,5 +1,5 @@
 import type {
-  Category, Transaction, TransactionDefaults, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
+  Category, Transaction, TransactionDefaults, TransactionTemplate, TransactionTemplateRequest, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
   BankAccount, BankAccountListResponse, Stock, StockListResponse, Withdrawal, WithdrawalKind, WithdrawalListResponse, CreateWithdrawalRequest, UpdateWithdrawalRequest, PaymentMethod, PaginatedResponse,
   StockInstrumentType, StockMarket,
   StockMetadataUpdateRequest,
@@ -301,12 +301,29 @@ export const api = {
       return request<TransactionListResponse>(`/transactions?${q}`, withRequestContext({}, context))
     },
     get: (id: number, context?: ApiRequestContext) => request<Transaction>(`/transactions/${id}`, withRequestContext({}, context)),
-    create: (data: Omit<Transaction, 'id' | 'createdAt' | 'category' | 'paymentMethod'>, context?: ApiRequestContext) =>
-      request<Transaction>('/transactions', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    // 一般新增一律帶冪等鍵；結果不明時以原內容與原鍵重送，伺服器回放而不重複建立。
+    create: (data: Omit<Transaction, 'id' | 'createdAt' | 'category' | 'paymentMethod'>, idempotencyKey: string, context?: ApiRequestContext) =>
+      request<Transaction>('/transactions', withRequestContext({
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(data),
+      }, context)),
     update: (id: number, data: Partial<Omit<Transaction, 'paymentMethod'>>, context?: ApiRequestContext) =>
       request<Transaction>(`/transactions/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/transactions/${id}`, withRequestContext({ method: 'DELETE' }, context)),
+  },
+
+  // 範本只限瀏覽器 owner；保存範本不建立任何交易。
+  transactionTemplates: {
+    list: (context?: ApiRequestContext) =>
+      request<TransactionTemplate[]>('/transaction-templates', withRequestContext({}, context)),
+    create: (data: TransactionTemplateRequest, context?: ApiRequestContext) =>
+      request<TransactionTemplate>('/transaction-templates', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    update: (id: number, data: TransactionTemplateRequest, context?: ApiRequestContext) =>
+      request<TransactionTemplate>(`/transaction-templates/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
+    delete: (id: number, context?: ApiRequestContext) =>
+      request<void>(`/transaction-templates/${id}`, withRequestContext({ method: 'DELETE' }, context)),
   },
 
   installments: {

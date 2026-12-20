@@ -67,6 +67,12 @@ const router = createRouter({
       meta: { title: '總結報告' },
     },
     {
+      path: '/templates',
+      name: 'templates',
+      component: () => import('../pages/templates/index.vue'),
+      meta: { title: '常用範本' },
+    },
+    {
       path: '/categories',
       name: 'categories',
       component: () => import('../pages/categories/index.vue'),

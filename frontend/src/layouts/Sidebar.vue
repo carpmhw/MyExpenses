@@ -26,6 +26,7 @@ import {
   Eye,
   EyeOff,
   ShoppingBag,
+  Bookmark,
 } from '@lucide/vue'
 import { PRIVACY_TOGGLE_BLOCKED_MESSAGE, amountsHidden, toggleAmountsHidden } from '../composables/usePrivacyMode'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'radix-vue'
@@ -62,6 +63,7 @@ const navGroups = [
     { label: '交易明細', icon: Receipt, route: '/transactions' },
     { label: '提款與轉帳', icon: Banknote, route: '/withdrawals' },
     { label: '信用卡交易', icon: CreditCard, route: '/installments' },
+    { label: '常用範本', icon: Bookmark, route: '/templates' },
   ] },
   { label: '資產管理', items: [
     { label: '銀行帳戶', icon: Building2, route: '/bank-accounts' },

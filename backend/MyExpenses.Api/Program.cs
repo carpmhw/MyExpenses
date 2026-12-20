@@ -221,6 +221,7 @@ builder.Services.Configure<BootstrapOptions>(
     builder.Configuration.GetSection(BootstrapOptions.SectionName));
 builder.Services.AddSingleton<TimeZoneService>();
 builder.Services.AddScoped<TransactionDefaultsService>();
+builder.Services.AddScoped<TransactionTemplateService>();
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
 // 匯率 provider 與服務使用 singleton 共享一小時記憶體快取及更新鎖。
 builder.Services.AddSingleton<IExchangeRateProvider>(services =>
@@ -316,6 +317,7 @@ app.MapAuthEndpoints();
 app.MapSnapshotEndpoints();
 app.MapExchangeRateEndpoints();
 app.MapSettingsEndpoints();
+app.MapTransactionTemplateEndpoints();
 app.MapScheduleEndpoints();
 app.MapPeriodSummaryEndpoints();
 

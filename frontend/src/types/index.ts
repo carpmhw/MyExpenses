@@ -4,6 +4,32 @@ export interface TransactionDefaults {
   defaultCreditCardId: number | null
 }
 
+/** 範本對應的記帳類型；一般收支與刷卡的可填欄位互斥。 */
+export type TransactionTemplateKind = 'Income' | 'Expense' | 'CreditCard'
+
+/** 範本參照狀態：Unset 可套用預設值，Invalid 必須由使用者重選或清除。 */
+export type TemplateReferenceState = 'Unset' | 'Valid' | 'Invalid'
+
+/** 新增或整筆取代範本的內容；不適用該類型的欄位必須為 null。 */
+export interface TransactionTemplateRequest {
+  name: string
+  kind: TransactionTemplateKind
+  amount: number | null
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  description: string | null
+  notes: string | null
+  periods: number | null
+}
+
+export interface TransactionTemplate extends TransactionTemplateRequest {
+  id: number
+  references: { category: TemplateReferenceState; paymentMethod: TemplateReferenceState; card: TemplateReferenceState }
+  createdAt: string
+  updatedAt: string
+}
+
 export interface Category {
   id: number
   name: string
