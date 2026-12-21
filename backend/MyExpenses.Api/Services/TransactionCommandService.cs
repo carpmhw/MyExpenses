@@ -105,7 +105,7 @@ public sealed class TransactionCommandService
 
         var category = await ResolveKeyedCategoryAsync(request, cancellationToken);
         var paymentMethod = await ResolveKeyedPaymentMethodAsync(request, cancellationToken);
-        if (paymentMethod.SystemCode == "credit-card")
+        if (paymentMethod?.SystemCode == "credit-card")
             throw SemanticError("信用卡消費請使用獨立信用卡交易流程");
         if (category.Type == CategoryType.Income && request.Type != TransactionType.Income
             || category.Type == CategoryType.Expense && request.Type != TransactionType.Expense)
@@ -133,7 +133,7 @@ public sealed class TransactionCommandService
                 Description = request.Description.Trim(),
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
                 CategoryId = category.Id,
-                PaymentMethodId = paymentMethod.Id,
+                PaymentMethodId = paymentMethod?.Id,
             };
             _db.Transactions.Add(created);
             await _db.SaveChangesAsync(cancellationToken);
@@ -167,15 +167,13 @@ public sealed class TransactionCommandService
         }
     }
 
-    /// <summary>驗證 keyed 命令需要固定日期、分類、付款方式與交易型別。</summary>
+    /// <summary>驗證 keyed 命令需要固定日期、分類與交易型別；支付方式可留空，與瀏覽器表單一致。</summary>
     private static void ValidateKeyedEnvelope(CreateTransactionRequest request)
     {
         if (!request.Date.HasValue)
             throw ValidationError("Idempotent transaction requires an explicit date");
         if (!request.CategoryId.HasValue)
             throw ValidationError("Idempotent transaction requires a category ID");
-        if (!request.PaymentMethodId.HasValue)
-            throw ValidationError("Idempotent transaction requires a payment method ID");
         if (!request.Type.HasValue)
             throw ValidationError("Transaction type is required");
         if (!Enum.IsDefined(request.Type.Value))
@@ -186,7 +184,10 @@ public sealed class TransactionCommandService
             throw ValidationError("Description is required");
     }
 
-    /// <summary>建立使用固定識別碼的 keyed canonical payload。</summary>
+    /// <summary>
+    /// 建立使用固定識別碼的 keyed canonical payload。雜湊略過 null，未指定支付方式不影響既有收據；
+    /// 指定與未指定視為不同內容。
+    /// </summary>
     private static object NormalizeKeyedRequest(CreateTransactionRequest request)
         => new
         {
@@ -196,7 +197,7 @@ public sealed class TransactionCommandService
             description = request.Description.Trim(),
             notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
             categoryId = request.CategoryId!.Value,
-            paymentMethodId = request.PaymentMethodId!.Value,
+            paymentMethodId = request.PaymentMethodId,
         };
 
     /// <summary>解析舊路徑支援的分類欄位。</summary>
@@ -285,11 +286,13 @@ public sealed class TransactionCommandService
         return category;
     }
 
-    /// <summary>依固定付款方式識別碼載入 keyed 命令的付款方式。</summary>
-    private async Task<PaymentMethod> ResolveKeyedPaymentMethodAsync(
+    /// <summary>依固定付款方式識別碼載入 keyed 命令的付款方式；未指定時回傳 null。</summary>
+    private async Task<PaymentMethod?> ResolveKeyedPaymentMethodAsync(
         CreateTransactionRequest request,
         CancellationToken cancellationToken)
     {
+        if (!request.PaymentMethodId.HasValue)
+            return null;
         var paymentMethod = await _db.PaymentMethods.FirstOrDefaultAsync(
             item => item.Id == request.PaymentMethodId!.Value,
             cancellationToken);

@@ -116,6 +116,42 @@ public class TransactionCommandContractTests
         Assert.Equal(0, await app.CountTransactionsAsync());
     }
 
+    /// <summary>
+    /// 驗證 keyed 普通新增可不指定支付方式：瀏覽器表單允許留空，重試同內容回放同一筆；
+    /// 指定不存在的支付方式仍拒絕且不寫入。
+    /// </summary>
+    [Fact]
+    public async Task PostTransaction_WithKeyAndNoPaymentMethod_CreatesAndReplays()
+    {
+        await using var app = await CreateAppAsync();
+        var key = Guid.NewGuid().ToString();
+        object Request(int? paymentMethodId) => new
+        {
+            type = TransactionType.Expense, amount = 80m, date = "2026-09-05",
+            description = "未指定支付方式", categoryId = app.CategoryId, paymentMethodId,
+        };
+        async Task<HttpResponseMessage> PostAsync(object body, string idempotencyKey)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/api/transactions") { Content = JsonContent.Create(body) };
+            message.Headers.Add("Idempotency-Key", idempotencyKey);
+            return await app.Client.SendAsync(message);
+        }
+
+        var first = await PostAsync(Request(null), key);
+        var replay = await PostAsync(Request(null), key);
+        var missing = await PostAsync(Request(999), Guid.NewGuid().ToString());
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, replay.StatusCode);
+        Assert.True(replay.Headers.Contains("X-Idempotent-Replay"));
+        var created = await first.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, created.GetProperty("paymentMethodId").ValueKind);
+        Assert.Equal(created.GetProperty("id").GetInt32(), (await replay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32());
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+        Assert.Equal(1, await app.CountTransactionsAsync());
+        Assert.Equal(1, await app.CountIdempotencyRecordsAsync());
+    }
+
     /// <summary>驗證相同 keyed payload 重試只回傳同一筆普通交易。</summary>
     [Fact]
     public async Task PostTransaction_WithSameKeyAndPayload_ReplaysSameTransaction()
