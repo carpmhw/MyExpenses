@@ -6,6 +6,7 @@ import type { Withdrawal, Transaction, Installment, DashboardSummary, UnpaidPaym
 import Icon from '../../components/ui/Icon.vue'
 import QueryState from '../../components/ui/QueryState.vue'
 import UnreadSummaryCard from '../../components/summaries/UnreadSummaryCard.vue'
+import RecurringPendingCard from '../../components/recurring/RecurringPendingCard.vue'
 import { formatCurrency, formatMoney } from '../../utils/format'
 import { formatDateOnly, getSystemDateParts } from '../../utils/timezone'
 import { useTimeZone } from '../../composables/useTimeZone'
@@ -313,8 +314,9 @@ function formatDateMMDD(d: string): string {
       </div>
     </section>
 
-    <!-- 置於載入狀態之外：未讀報告查詢與下方各區塊互不影響。 -->
+    <!-- 置於載入狀態之外：未讀報告與固定收支待辦查詢與下方各區塊互不影響。 -->
     <UnreadSummaryCard />
+    <RecurringPendingCard />
 
     <div v-if="loading && !hasAnyData" class="flex items-center justify-center py-32" role="status" aria-live="polite">
       <Icon name="Loader2" :size="32" class="animate-spin text-text-secondary" />

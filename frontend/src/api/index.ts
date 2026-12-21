@@ -1,5 +1,5 @@
 import type {
-  Category, Transaction, TransactionDefaults, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
+  Category, Transaction, TransactionDefaults, TransactionTemplate, TransactionTemplateRequest, RecurringRule, RecurringRuleRequest, RecurringRuleChangeRequest, RecurringRulePreview, RecurringPendingPage, RecurringHistoryPage, RecurringConfirmRequest, RecurringOccurrenceResult, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
   BankAccount, BankAccountListResponse, Stock, StockListResponse, Withdrawal, WithdrawalKind, WithdrawalListResponse, CreateWithdrawalRequest, UpdateWithdrawalRequest, PaymentMethod, PaginatedResponse,
   StockInstrumentType, StockMarket,
   StockMetadataUpdateRequest,
@@ -13,7 +13,7 @@ import type {
   SnapshotBatch, SnapshotListResponse, TrendPoint, SnapshotCompareResult, AutoSnapshotConfig,
   AuthResponse, TwoFactorSetupResponse, User, ApiToken, ExchangeRateResponse,
   SystemTimeZoneSettings, InstallmentCommandResponse, InstallmentPurchaseRequest, InstallmentPurchaseResponse,
-  StandaloneInstallmentRequest, UpdateInstallmentScheduleRequest,
+  StandaloneInstallmentRequest, UpdateInstallmentScheduleRequest, ConsumptionQueryResponse, ConsumptionSource,
   ScheduleExecutionHistoryResponse, ScheduleExecutionQuery, ScheduleOverviewItem,
   PeriodSummaryDetail, PeriodSummaryListResponse, PeriodSummaryUnreadResponse,
 } from '../types'
@@ -271,6 +271,9 @@ export function buildScheduleExecutionsQuery(params?: ScheduleExecutionQuery): s
 
 export const api = {
   categories: {
+    /** 交易選單需涵蓋所有分類，避免將分頁外的範本參照誤判為失效。 */
+    all: (context?: ApiRequestContext) =>
+      request<Category[]>('/categories?all=true', withRequestContext({}, context)),
     list: (params?: { page?: number; pageSize?: number }, context?: ApiRequestContext) => {
       const q = new URLSearchParams()
       if (params?.page) q.set('page', String(params.page))
@@ -301,12 +304,60 @@ export const api = {
       return request<TransactionListResponse>(`/transactions?${q}`, withRequestContext({}, context))
     },
     get: (id: number, context?: ApiRequestContext) => request<Transaction>(`/transactions/${id}`, withRequestContext({}, context)),
-    create: (data: Omit<Transaction, 'id' | 'createdAt' | 'category' | 'paymentMethod'>, context?: ApiRequestContext) =>
-      request<Transaction>('/transactions', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    // 一般新增一律帶冪等鍵；結果不明時以原內容與原鍵重送，伺服器回放而不重複建立。
+    create: (data: Omit<Transaction, 'id' | 'createdAt' | 'category' | 'paymentMethod'>, idempotencyKey: string, context?: ApiRequestContext) =>
+      request<Transaction>('/transactions', withRequestContext({
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(data),
+      }, context)),
     update: (id: number, data: Partial<Omit<Transaction, 'paymentMethod'>>, context?: ApiRequestContext) =>
       request<Transaction>(`/transactions/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/transactions/${id}`, withRequestContext({ method: 'DELETE' }, context)),
+  },
+
+  // 範本只限瀏覽器 owner；保存範本不建立任何交易。
+  transactionTemplates: {
+    list: (context?: ApiRequestContext) =>
+      request<TransactionTemplate[]>('/transaction-templates', withRequestContext({}, context)),
+    create: (data: TransactionTemplateRequest, context?: ApiRequestContext) =>
+      request<TransactionTemplate>('/transaction-templates', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    update: (id: number, data: TransactionTemplateRequest, context?: ApiRequestContext) =>
+      request<TransactionTemplate>(`/transaction-templates/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
+    delete: (id: number, context?: ApiRequestContext) =>
+      request<void>(`/transaction-templates/${id}`, withRequestContext({ method: 'DELETE' }, context)),
+  },
+
+  // 固定收支只限瀏覽器 owner；讀取不寫入，確認與略過逐期處理，不會自動入帳。
+  recurringTransactions: {
+    list: (context?: ApiRequestContext) =>
+      request<RecurringRule[]>('/recurring-transactions', withRequestContext({}, context)),
+    preview: (data: RecurringRuleRequest, context?: ApiRequestContext) =>
+      request<RecurringRulePreview>('/recurring-transactions/preview', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    create: (data: RecurringRuleRequest, context?: ApiRequestContext) =>
+      request<RecurringRule>('/recurring-transactions', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    update: (id: number, data: RecurringRuleChangeRequest, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
+    pause: (id: number, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}/pause`, withRequestContext({ method: 'POST' }, context)),
+    resume: (id: number, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}/resume`, withRequestContext({ method: 'POST' }, context)),
+    terminate: (id: number, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}/terminate`, withRequestContext({ method: 'POST' }, context)),
+    pending: (page: number, pageSize: number, context?: ApiRequestContext) =>
+      request<RecurringPendingPage>(`/recurring-transactions/pending?page=${page}&pageSize=${pageSize}`, withRequestContext({}, context)),
+    history: (page: number, pageSize: number, context?: ApiRequestContext) =>
+      request<RecurringHistoryPage>(`/recurring-transactions/history?page=${page}&pageSize=${pageSize}`, withRequestContext({}, context)),
+    // 結果不明時以原內容與原鍵重送，伺服器回放同一結果而不重複入帳。
+    confirm: (ruleId: number, dueDate: string, data: RecurringConfirmRequest, idempotencyKey: string, context?: ApiRequestContext) =>
+      request<RecurringOccurrenceResult>(`/recurring-transactions/${ruleId}/occurrences/${dueDate}/confirm`, withRequestContext({
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(data),
+      }, context)),
+    skip: (ruleId: number, dueDate: string, context?: ApiRequestContext) =>
+      request<RecurringOccurrenceResult>(`/recurring-transactions/${ruleId}/occurrences/${dueDate}/skip`, withRequestContext({ method: 'POST' }, context)),
   },
 
   installments: {
@@ -331,6 +382,9 @@ export const api = {
     // Updates schedule-affecting fields through the atomic schedule command.
     update: (id: number, data: UpdateInstallmentScheduleRequest, context?: ApiRequestContext) =>
       request<InstallmentCommandResponse>(`/installments/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
+    // 只設定或清除刷卡分類；null 代表清除，不經過時程重建。
+    setCategory: (id: number, categoryId: number | null, context?: ApiRequestContext) =>
+      request<InstallmentCommandResponse>(`/installments/${id}/category`, withRequestContext({ method: 'PUT', body: JSON.stringify({ categoryId }) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/installments/${id}`, withRequestContext({ method: 'DELETE' }, context)),
     // 讀取由付款時程按卡片與截止年月彙總的完整未繳群組，不受列表分頁影響。
@@ -356,6 +410,19 @@ export const api = {
       }, context)),
   },
 
+  consumption: {
+    // 跨來源消費查詢；summary 與 coverage 涵蓋完整篩選集合，不可用當頁 items 重算。
+    list: (params: { startDate: string; endDate: string; source?: ConsumptionSource; categoryId?: number; search?: string; page?: number; pageSize?: number }, context?: ApiRequestContext) => {
+      const q = new URLSearchParams({ startDate: params.startDate, endDate: params.endDate })
+      if (params.source && params.source !== 'all') q.set('source', params.source)
+      if (params.categoryId) q.set('categoryId', String(params.categoryId))
+      if (params.search) q.set('search', params.search)
+      if (params.page) q.set('page', String(params.page))
+      if (params.pageSize) q.set('pageSize', String(params.pageSize))
+      return request<ConsumptionQueryResponse>(`/consumption?${q}`, withRequestContext({}, context))
+    },
+  },
+
   installmentPurchases: {
     // Creates the transaction and its complete installment schedule atomically.
     create: (data: InstallmentPurchaseRequest, idempotencyKey: string, context?: ApiRequestContext) =>
@@ -367,6 +434,27 @@ export const api = {
   },
 
   creditCards: {
+    /** 卡片沒有全量端點；只在所有頁面一致且完整時才交給表單判斷參照。 */
+    async all(context?: ApiRequestContext): Promise<CreditCard[]> {
+      const cards = new Map<number, CreditCard>()
+      let total: number | undefined
+      for (let page = 1; ; page++) {
+        const result = await api.creditCards.list({ page, pageSize: 100 }, context)
+        if (context?.signal?.aborted) throw new RequestCancelledError()
+        total ??= result.total
+        const expected = Math.min(result.pageSize, total - cards.size)
+        const previousSize = cards.size
+        for (const card of result.items) cards.set(card.id, card)
+        if (result.page !== page || result.total !== total || result.pageSize <= 0
+          || result.items.length !== expected || cards.size !== previousSize + expected) {
+          throw new ApiError({
+            status: null, title: '信用卡選項不完整', detail: null,
+            userMessage: '信用卡清單不完整，請重新載入。',
+          })
+        }
+        if (cards.size === total) return [...cards.values()]
+      }
+    },
     // 僅更新固定預設信用卡，不修改卡片內容或建立金融紀錄。
     setDefault: (id: number, context?: ApiRequestContext) =>
       request<TransactionDefaults>(`/credit-cards/${id}/default`, withRequestContext({ method: 'PUT' }, context)),
@@ -499,6 +587,9 @@ export const api = {
   },
 
   paymentMethods: {
+    /** 以完整清單核對支付方式，管理頁繼續使用分頁查詢。 */
+    all: (context?: ApiRequestContext) =>
+      request<PaymentMethod[]>('/payment-methods?all=true', withRequestContext({}, context)),
     list: (params?: { page?: number; pageSize?: number }, context?: ApiRequestContext) => {
       const q = new URLSearchParams()
       if (params?.page) q.set('page', String(params.page))

@@ -33,6 +33,7 @@ public static class CreditCardEndpoints
 
             var items = await query
                 .OrderByDescending(c => c.CreatedAt)
+                .ThenByDescending(c => c.Id)
                 .Skip((p - 1) * ps)
                 .Take(ps)
                 .ToListAsync();
@@ -52,6 +53,8 @@ public static class CreditCardEndpoints
                 return Results.BadRequest(new { error = validationResults[0].ErrorMessage });
             }
 
+            // 讓 SQLite 配號，避免已失效的範本參照重新指向新卡。
+            card.Id = 0;
             card.CreatedAt = DateTime.UtcNow;
             card.UpdatedAt = DateTime.UtcNow;
             db.CreditCards.Add(card);

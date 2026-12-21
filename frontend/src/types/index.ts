@@ -4,6 +4,157 @@ export interface TransactionDefaults {
   defaultCreditCardId: number | null
 }
 
+/** 範本對應的記帳類型；一般收支與刷卡的可填欄位互斥。 */
+export type TransactionTemplateKind = 'Income' | 'Expense' | 'CreditCard'
+
+/** 範本參照狀態：Unset 可套用預設值，Invalid 必須由使用者重選或清除。 */
+export type TemplateReferenceState = 'Unset' | 'Valid' | 'Invalid'
+
+/** 新增或整筆取代範本的內容；不適用該類型的欄位必須為 null。 */
+export interface TransactionTemplateRequest {
+  name: string
+  kind: TransactionTemplateKind
+  amount: number | null
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  description: string | null
+  notes: string | null
+  periods: number | null
+}
+
+export interface TransactionTemplate extends TransactionTemplateRequest {
+  id: number
+  references: { category: TemplateReferenceState; paymentMethod: TemplateReferenceState; card: TemplateReferenceState }
+  createdAt: string
+  updatedAt: string
+}
+
+/** 週期規則的記帳類型；刷卡規則每期確認時建立一筆單期刷卡。 */
+export type RecurringRuleKind = 'Income' | 'Expense' | 'CreditCard'
+
+/** 間隔單位；季、半年、年以 3、6、12 個月表示。 */
+export type RecurringIntervalUnit = 'Week' | 'Month'
+
+/** 規則狀態：Ended 為已過截止日，Terminated 為使用者終止。 */
+export type RecurringRuleStatus = 'Active' | 'Paused' | 'Ended' | 'Terminated'
+
+export type RecurringOccurrenceStatus = 'Confirmed' | 'Skipped'
+
+/** 參照狀態與範本相同：Invalid 須在確認時重新選擇。 */
+export interface RecurringReferences { category: TemplateReferenceState; paymentMethod: TemplateReferenceState; card: TemplateReferenceState }
+
+/** 新增規則或預覽回溯待辦；建立後只有金額與描述可改。 */
+export interface RecurringRuleRequest {
+  kind: RecurringRuleKind
+  amount: number
+  description: string
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+  isSubscription: boolean
+  startDate: string
+  intervalUnit: RecurringIntervalUnit
+  intervalCount: number
+  endDate: string | null
+}
+
+/** 修改金額與描述，隔天生效。 */
+export interface RecurringRuleChangeRequest { amount: number; description: string }
+
+/** 本曆年費用：計畫值依目前規則延續推估（排除略過），實際值為已入帳金額，兩者分列。 */
+export interface RecurringAnnualEstimate {
+  year: number
+  plannedAmount: number
+  plannedCount: number
+  basis: { amount: number; count: number }[]
+  actualAmount: number
+  actualCount: number
+}
+
+export interface RecurringRule {
+  id: number
+  kind: RecurringRuleKind
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+  isSubscription: boolean
+  startDate: string
+  intervalUnit: RecurringIntervalUnit
+  intervalCount: number
+  endDate: string | null
+  terminatedOn: string | null
+  status: RecurringRuleStatus
+  /** 今天生效的金額與描述。 */
+  amount: number
+  description: string
+  /** 隔天起生效、尚未套用的修改。 */
+  scheduledChange: { effectiveFrom: string; amount: number; description: string } | null
+  references: RecurringReferences
+  pendingCount: number
+  /** 今天之後第一個有效日期；已到期者列在待辦。 */
+  nextDueDate: string | null
+  annualEstimate: RecurringAnnualEstimate
+  createdAt: string
+  updatedAt: string
+}
+
+/** 儲存前預覽：回溯起日會立即產生的待辦數量。 */
+export interface RecurringRulePreview { pendingCount: number; firstPendingDate: string | null; nextDueDate: string | null }
+
+/** 一期待確認項目，內容為該到期日生效的規則版本。 */
+export interface RecurringPendingItem {
+  ruleId: number
+  dueDate: string
+  kind: RecurringRuleKind
+  isSubscription: boolean
+  amount: number
+  description: string
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+  references: RecurringReferences
+}
+
+export interface RecurringPendingPage { items: RecurringPendingItem[]; total: number; page: number; pageSize: number }
+
+export interface RecurringHistoryItem {
+  ruleId: number
+  dueDate: string
+  status: RecurringOccurrenceStatus
+  processedAtUtc: string
+  description: string
+  transactionId: number | null
+  installmentId: number | null
+  /** false 代表來源已刪除；該期不會重新成為待辦。 */
+  sourceAvailable: boolean
+}
+
+export interface RecurringHistoryPage { items: RecurringHistoryItem[]; total: number; page: number; pageSize: number }
+
+/** 確認草稿；只套用這一次，不回寫規則。 */
+export interface RecurringConfirmRequest {
+  amount: number
+  date: string
+  description: string
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+}
+
+export interface RecurringOccurrenceResult {
+  ruleId: number
+  dueDate: string
+  status: RecurringOccurrenceStatus
+  transactionId: number | null
+  installmentId: number | null
+  replayed: boolean
+}
+
 export interface Category {
   id: number
   name: string
@@ -54,6 +205,9 @@ export interface Installment {
   purchaseDate: string
   createdAt: string
   description: string | null
+  /** 使用者指定的支出類別；null 代表未分類，舊 API 回應可能缺少此欄。 */
+  categoryId?: number | null
+  categoryName?: string | null
   transaction: Transaction | null
   card: CreditCard | null
   payments: InstallmentPayment[]
@@ -94,6 +248,8 @@ export interface InstallmentCommandResponse {
   purchaseDate: string
   createdAt: string
   description: string | null
+  categoryId?: number | null
+  categoryName?: string | null
   transaction: Pick<Transaction, 'id' | 'type' | 'amount' | 'date' | 'description' | 'notes' | 'categoryId' | 'paymentMethodId' | 'createdAt'> | null
   card: Pick<CreditCard, 'id' | 'bankName' | 'lastFourDigits' | 'cardNetwork' | 'statementDay' | 'dueDay' | 'creditLimit'> | null
   payments: InstallmentPayment[]
@@ -131,6 +287,8 @@ export interface StandaloneInstallmentRequest {
   periods: number
   purchaseDate: string
   description: string | null
+  /** 只在使用者選了分類時送出；省略維持未分類與舊冪等雜湊。 */
+  categoryId?: number
 }
 
 export interface UpdateInstallmentScheduleRequest {
@@ -139,6 +297,45 @@ export interface UpdateInstallmentScheduleRequest {
   periods?: number
   purchaseDate?: string
   description?: string | null
+}
+
+export type ConsumptionSource = 'all' | 'ordinary' | 'credit_card'
+
+/** 跨來源消費的單筆來源資料；sourceType 與 sourceId 合起來才是唯一識別。 */
+export interface ConsumptionItem {
+  sourceType: 'ordinary' | 'credit_card'
+  sourceId: number
+  date: string
+  amount: number
+  description: string | null
+  notes: string | null
+  categoryId: number | null
+  categoryName: string | null
+  categorySystemCode: string | null
+  paymentMethodId: number | null
+  paymentMethodName: string | null
+  card: { id: number; bankName: string; lastFourDigits: string } | null
+  transactionId: number | null
+}
+
+/** 消費查詢的涵蓋說明；未分類欄位在舊 API 不存在，缺少時代表不可用而不是零。 */
+export interface ConsumptionCoverage {
+  creditCardCategoriesAvailable: boolean
+  categoryNote: string
+  recognitionNote: string
+  completenessNote: string
+  uncategorizedCount?: number
+  uncategorizedAmount?: number
+}
+
+export interface ConsumptionQueryResponse extends PaginatedResponse<ConsumptionItem> {
+  basis: 'consumption'
+  period: { startDate: string; endDate: string }
+  timeZoneId: string
+  filters: { source: ConsumptionSource; categoryId: number | null; search: string | null }
+  summary: { totalAmount: number; ordinaryAmount: number; creditCardAmount: number; count: number }
+  coverage: ConsumptionCoverage
+  warnings: string[]
 }
 
 export interface CreditCard {

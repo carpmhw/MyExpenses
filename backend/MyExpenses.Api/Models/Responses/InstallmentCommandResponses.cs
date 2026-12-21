@@ -25,6 +25,8 @@ public sealed record InstallmentCommandResponse(
     DateTime CreatedAt,
     InstallmentStatus Status,
     string? Description,
+    int? CategoryId,
+    string? CategoryName,
     TransactionCommandResponse? Transaction,
     CreditCardCommandResponse? Card,
     IReadOnlyList<InstallmentPaymentCommandResponse> Payments)

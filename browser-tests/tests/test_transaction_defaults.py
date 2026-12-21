@@ -89,6 +89,7 @@ def _entry_path(resource: str) -> str:
     return "/withdrawals" if resource == "bank-accounts" else "/installments"
 
 
+# 表單第一個 select 是帳戶或信用卡；信用卡表單另有後置的選填分類 select。
 def _open_new(page: Page, resource: str) -> None:
     """透過實際頁面按鈕開啟表單，等待 modal 可見。"""
     page.get_by_role("button", name="+ 新增提款與轉帳" if resource == "bank-accounts" else "+ 新增交易", exact=True).click()
@@ -112,8 +113,8 @@ def test_management_default_prefill_manual_override_and_deletion(mocked_page: Pa
     mocked_page.goto(_entry_path(resource))
     _open_new(mocked_page, resource)
     dialog = mocked_page.get_by_role("dialog")
-    expect(dialog.locator("select")).to_have_value("2")
-    dialog.locator("select").select_option("1")
+    expect(dialog.locator("select").first).to_have_value("2")
+    dialog.locator("select").first.select_option("1")
     dialog.locator('input[type="number"]').first.fill("100")
     if resource == "credit-cards":
         dialog.get_by_label("交易描述", exact=True).fill("測試消費")
@@ -122,13 +123,13 @@ def test_management_default_prefill_manual_override_and_deletion(mocked_page: Pa
     expect(dialog).to_have_count(0)
     assert state["defaults"][_key(resource)] == 2
     _open_new(mocked_page, resource)
-    expect(dialog.locator("select")).to_have_value("2")
+    expect(dialog.locator("select").first).to_have_value("2")
     dialog.get_by_role("button", name="取消", exact=True).click()
     if resource == "bank-accounts":
         mocked_page.locator("tbody tr").first.locator("button").first.click()
     else:
         mocked_page.get_by_role("button", name="編輯", exact=True).click()
-    expect(dialog.locator("select")).to_have_value("1")
+    expect(dialog.locator("select").first).to_have_value("1")
     dialog.get_by_role("button", name="取消", exact=True).click()
 
     mocked_page.goto(f"/{resource}")
@@ -137,7 +138,7 @@ def test_management_default_prefill_manual_override_and_deletion(mocked_page: Pa
     expect(mocked_page.get_by_test_id("default-indicator")).to_have_count(0)
     mocked_page.goto(_entry_path(resource))
     _open_new(mocked_page, resource)
-    expect(dialog.locator("select")).to_have_value("")
+    expect(dialog.locator("select").first).to_have_value("")
     dialog.locator('input[type="number"]').first.fill("100")
     if resource == "credit-cards":
         dialog.get_by_label("交易描述", exact=True).fill("缺少卡片")
@@ -162,7 +163,7 @@ def test_manual_selection_can_submit_with_enter_when_default_query_fails(mocked_
     _open_new(mocked_page, resource)
     dialog = mocked_page.get_by_role("dialog")
     expect(dialog.get_by_role("button", name="重試預設設定", exact=True)).to_be_visible()
-    dialog.locator("select").select_option("1")
+    dialog.locator("select").first.select_option("1")
     amount = dialog.locator('input[type="number"]').first
     amount.fill("100")
     if resource == "credit-cards":
@@ -185,11 +186,11 @@ def test_defaults_are_shared_across_browser_contexts(mocked_page: Page, browser:
         _install_state(second, state)
         second.goto(_entry_path(resource))
         _open_new(second, resource)
-        expect(second.get_by_role("dialog").locator("select")).to_have_value("")
+        expect(second.get_by_role("dialog").locator("select").first).to_have_value("")
         second.get_by_role("dialog").get_by_role("button", name="取消", exact=True).click()
         mocked_page.goto(f"/{resource}")
         row = mocked_page.locator("tbody tr").nth(1)
         row.get_by_role("button", name=re.compile("設為預設")).click()
         expect(row.get_by_test_id("default-indicator")).to_be_visible()
         _open_new(second, resource)
-        expect(second.get_by_role("dialog").locator("select")).to_have_value("2")
+        expect(second.get_by_role("dialog").locator("select").first).to_have_value("2")

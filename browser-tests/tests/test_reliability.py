@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Page, Route, expect
-from tests.conftest import route_empty_unpaid_groups
+from tests.conftest import route_empty_unpaid_groups, route_reference_options
 
 
 EMPTY_INSTALLMENTS = {
@@ -66,24 +66,14 @@ def route_json(route: Route, payload: Any, status: int = 200) -> None:
     )
 
 
-# 回傳一般交易建立所需的最小分類與支付方式資料。
 def _ordinary_entry_options(route: Route) -> None:
+    """讓一般交易的最小參照資料遵守實際查詢格式。"""
     path = urlparse(route.request.url).path
     if path.endswith("/categories"):
-        route_json(route, {
-            "items": [{"id": 1, "name": "餐飲", "type": "Expense", "icon": "", "color": "#4F759D", "sortOrder": 1}],
-            "total": 1,
-            "page": 1,
-            "pageSize": 999,
-        })
+        route_reference_options(route, [{"id": 1, "name": "餐飲", "type": "Expense", "icon": "", "color": "#4F759D", "sortOrder": 1}])
         return
     if path.endswith("/payment-methods"):
-        route_json(route, {
-            "items": [{"id": 11, "name": "現金", "systemCode": "cash", "icon": "", "color": "#4F759D"}],
-            "total": 1,
-            "page": 1,
-            "pageSize": 999,
-        })
+        route_reference_options(route, [{"id": 11, "name": "現金", "systemCode": "cash", "icon": "", "color": "#4F759D"}])
         return
     route.fallback()
 
@@ -1083,26 +1073,21 @@ def test_transaction_entry_keyboard_and_accessibility(mocked_page: Page) -> None
 def test_transaction_entry_excludes_credit_card_path(mocked_page: Page) -> None:
     credit_card_requests: list[str] = []
 
-    # 回應含信用卡的支付方式清單，確認畫面只過濾而非依賴後端移除。
     def ordinary_options_with_credit_card(route: Route) -> None:
+        """保留信用卡選項以驗證一般交易會自行排除它。"""
         path = urlparse(route.request.url).path
         if path.endswith("/payment-methods"):
-            route_json(route, {
-                "items": [
-                    {"id": 2, "name": "信用卡", "systemCode": "credit-card", "icon": "", "color": "#4F759D"},
-                    {"id": 11, "name": "現金", "systemCode": "cash", "icon": "", "color": "#4F759D"},
-                ],
-                "total": 2,
-                "page": 1,
-                "pageSize": 999,
-            })
+            route_reference_options(route, [
+                {"id": 2, "name": "信用卡", "systemCode": "credit-card", "icon": "", "color": "#4F759D"},
+                {"id": 11, "name": "現金", "systemCode": "cash", "icon": "", "color": "#4F759D"},
+            ])
             return
         _ordinary_entry_options(route)
 
-    # 將意外的信用卡資料請求記錄下來，讓測試失敗而非依賴未處理網路。
     def unexpected_credit_card_request(route: Route) -> None:
+        """記下不應發出的請求，讓案例直接指出多餘的信用卡查詢。"""
         credit_card_requests.append(route.request.url)
-        route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 999})
+        route_reference_options(route, [])
 
     mocked_page.route("**/api/categories**", ordinary_options_with_credit_card)
     mocked_page.route("**/api/payment-methods**", ordinary_options_with_credit_card)

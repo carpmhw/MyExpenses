@@ -365,6 +365,9 @@ namespace MyExpenses.Api.Migrations
                     b.Property<int?>("CardId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -390,6 +393,8 @@ namespace MyExpenses.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CardId");
+
+                    b.HasIndex("CategoryId");
 
                     b.HasIndex("PurchaseDate");
 
@@ -567,6 +572,156 @@ namespace MyExpenses.Api.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("PeriodSummarySettings", (string)null);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringOccurrence", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateOnly>("DueDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(36)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("InstallmentId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("ProcessedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RuleId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("TransactionId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InstallmentId");
+
+                    b.HasIndex("TransactionId");
+
+                    b.HasIndex("RuleId", "DueDate")
+                        .IsUnique();
+
+                    b.ToTable("RecurringOccurrences", (string)null);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringRule", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("CardId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("EndDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("IntervalCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("IntervalUnit")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsSubscription")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("PaymentMethodId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("TerminatedOn")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("RecurringRules", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_RecurringRules_IntervalCount", "IntervalCount >= 1");
+                        });
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringRulePause", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateOnly>("PausedOn")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly?>("ResumedOn")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RuleId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RuleId");
+
+                    b.ToTable("RecurringRulePauses", (string)null);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringRuleVersion", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateOnly>("EffectiveFrom")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("RuleId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RuleId", "EffectiveFrom")
+                        .IsUnique();
+
+                    b.ToTable("RecurringRuleVersions", (string)null);
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.ScheduledJobExecution", b =>
@@ -885,6 +1040,58 @@ namespace MyExpenses.Api.Migrations
                     b.ToTable("Transactions", (string)null);
                 });
 
+            modelBuilder.Entity("MyExpenses.Api.Models.TransactionTemplate", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<decimal?>("Amount")
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<int?>("CardId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("CategoryId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("PaymentMethodId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("Periods")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name");
+
+                    b.ToTable("TransactionTemplates", (string)null);
+                });
+
             modelBuilder.Entity("MyExpenses.Api.Models.User", b =>
                 {
                     b.Property<int>("Id")
@@ -1051,12 +1258,19 @@ namespace MyExpenses.Api.Migrations
                         .HasForeignKey("CardId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("MyExpenses.Api.Models.Category", "Category")
+                        .WithMany()
+                        .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("MyExpenses.Api.Models.Transaction", "Transaction")
                         .WithMany()
                         .HasForeignKey("TransactionId")
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Card");
+
+                    b.Navigation("Category");
 
                     b.Navigation("Transaction");
                 });
@@ -1078,6 +1292,33 @@ namespace MyExpenses.Api.Migrations
                         .WithMany()
                         .HasForeignKey("MonthEndSnapshotId")
                         .OnDelete(DeleteBehavior.SetNull);
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringOccurrence", b =>
+                {
+                    b.HasOne("MyExpenses.Api.Models.RecurringRule", null)
+                        .WithMany()
+                        .HasForeignKey("RuleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringRulePause", b =>
+                {
+                    b.HasOne("MyExpenses.Api.Models.RecurringRule", null)
+                        .WithMany("Pauses")
+                        .HasForeignKey("RuleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringRuleVersion", b =>
+                {
+                    b.HasOne("MyExpenses.Api.Models.RecurringRule", null)
+                        .WithMany("Versions")
+                        .HasForeignKey("RuleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.SnapshotBatch", b =>
@@ -1273,6 +1514,13 @@ namespace MyExpenses.Api.Migrations
             modelBuilder.Entity("MyExpenses.Api.Models.InstallmentPayment", b =>
                 {
                     b.Navigation("WithdrawalLink");
+                });
+
+            modelBuilder.Entity("MyExpenses.Api.Models.RecurringRule", b =>
+                {
+                    b.Navigation("Pauses");
+
+                    b.Navigation("Versions");
                 });
 
             modelBuilder.Entity("MyExpenses.Api.Models.Stock", b =>

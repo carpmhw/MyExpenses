@@ -55,8 +55,8 @@ async function mountAt(width: number) {
     items, total: 3, page: 1, pageSize: 15,
     summary: { totalAmount: 0, totalIncome: 0, totalExpense: 0, count: 3, dailyAverage: 0, maxAmount: 0 },
   })
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [food, salary], total: 2, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [creditCard, cash], total: 2, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([food, salary])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([creditCard, cash])
   await setViewportWidth(width)
   const wrapper = mount(ExpensesPage, {
     attachTo: document.body,

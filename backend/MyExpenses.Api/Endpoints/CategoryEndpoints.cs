@@ -7,6 +7,17 @@ namespace MyExpenses.Api.Endpoints;
 
 public static class CategoryEndpoints
 {
+    /// <summary>可還原交易也須保留原收支類型；只有範本引用時則允許變更，由範本顯示失效。</summary>
+    private static async Task<IResult?> CheckTypeChangeAsync(AppDbContext db, Category category, CategoryType type)
+    {
+        if (category.Type == type) return null;
+        if (await db.Transactions.IgnoreQueryFilters().AnyAsync(t => t.CategoryId == category.Id)
+            || await db.Installments.AnyAsync(i => i.CategoryId == category.Id))
+            return Results.Conflict(new { error = "此分類已有一般交易（含已刪除交易）或信用卡消費使用，無法變更收支類型。", code = "category_type_in_use" });
+        return null;
+    }
+
+    /// <summary>一般編輯與還原預設共用類型限制，避免改變歷史帳目的分類語意。</summary>
     public static void MapCategoryEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/categories");
@@ -32,8 +43,14 @@ public static class CategoryEndpoints
             await db.Categories.FindAsync(id) is Category c ? Results.Ok(c) : Results.NotFound())
             .RequireApiTokenScope(ApiTokenScopes.CategoriesRead);
 
-        group.MapPost("/", async (Category category, AppDbContext db) =>
+        group.MapPost("/", async (Category input, AppDbContext db) =>
         {
+            // 只允許分類欄位，避免 EF 追蹤並新增請求中的關聯交易或其他指定 ID 的實體。
+            var category = new Category
+            {
+                Name = input.Name, Type = input.Type, Icon = input.Icon, Color = input.Color,
+                SortOrder = input.SortOrder, SystemCode = input.SystemCode
+            };
             db.Categories.Add(category);
             await db.SaveChangesAsync();
             return Results.Created($"/api/categories/{category.Id}", category);
@@ -43,6 +60,7 @@ public static class CategoryEndpoints
         {
             var category = await db.Categories.FindAsync(id);
             if (category is null) return Results.NotFound();
+            if (await CheckTypeChangeAsync(db, category, input.Type) is { } conflict) return conflict;
 
             category.Name = input.Name;
             category.Type = input.Type;
@@ -89,6 +107,7 @@ public static class CategoryEndpoints
             {
                 if (existing.TryGetValue(def.SystemCode!, out var existingCat))
                 {
+                    if (await CheckTypeChangeAsync(db, existingCat, def.Type) is { } conflict) return conflict;
                     existingCat.Name = def.Name;
                     existingCat.Type = def.Type;
                     existingCat.Icon = def.Icon;

@@ -32,8 +32,10 @@ export const creditSchema = dataSchema({
     // 歷史或編輯後的 canonical 資料可超過 60 期；上限僅限制新命令輸入。
     periods: { type: 'integer', minimum: 1 }, perPeriod: money,
     purchaseDate: date, description: nullableText,
+    // 分類欄位不列為必填，舊後端回應仍可讀取；有值時必須是正整數 ID 與名稱。
+    categoryId: { anyOf: [idSchema, { type: 'null' }] }, categoryName: nullableText,
     payments: arraySchema(dataSchema({ id: idSchema, installmentId: idSchema, period: idSchema, amount: money, isPaid: { type: 'boolean' }, paidDate: { anyOf: [date, { type: 'null' }] }, dueDate: { anyOf: [date, { type: 'null' }] } })),
-});
+}, ['id', 'cardId', 'totalAmount', 'periods', 'perPeriod', 'purchaseDate', 'description', 'payments']);
 /** 建立分頁資料的結構契約。 */
 export function pageSchema(item) {
     return dataSchema({ items: arraySchema(item), total: count, page: idSchema, pageSize: { type: 'integer', minimum: 1, maximum: 100 } });
@@ -48,7 +50,12 @@ export const consumptionSchema = dataSchema({
     basis: { const: 'consumption' }, period: dataSchema({ startDate: date, endDate: date }), timeZoneId: text,
     filters: dataSchema({ source: { enum: ['all', 'ordinary', 'credit_card'] }, categoryId: { anyOf: [idSchema, { type: 'null' }] }, search: nullableText }),
     summary: dataSchema({ totalAmount: money, ordinaryAmount: money, creditCardAmount: money, count }),
-    coverage: dataSchema({ creditCardCategoriesAvailable: { const: false }, categoryNote: text, recognitionNote: text, completenessNote: text }),
+    // 宣告提供刷卡分類時，未分類筆數與金額必須一併存在；舊後端維持 false 且不需這兩欄。
+    coverage: {
+        ...dataSchema({ creditCardCategoriesAvailable: { type: 'boolean' }, categoryNote: text, recognitionNote: text, completenessNote: text, uncategorizedCount: count, uncategorizedAmount: money }, ['creditCardCategoriesAvailable', 'categoryNote', 'recognitionNote', 'completenessNote']),
+        if: { properties: { creditCardCategoriesAvailable: { const: true } } },
+        then: { required: ['uncategorizedCount', 'uncategorizedAmount'] },
+    },
     warnings: arraySchema(text),
 });
 const successSchemas = {
@@ -57,11 +64,11 @@ const successSchemas = {
         ...dataSchema({ requestId: { type: 'string', format: 'uuid' }, targetTool: { enum: ['create_transaction', 'create_credit_card_transaction'] }, arguments: { type: 'object' }, appliedDefaults: arraySchema(text) }),
         oneOf: [
             dataSchema({ targetTool: { const: 'create_transaction' }, arguments: dataSchema({ requestId: { type: 'string', format: 'uuid' }, amount, date, description: text, type: { enum: ['Income', 'Expense'] }, categoryId: idSchema, paymentMethodId: idSchema }) }),
-            dataSchema({ targetTool: { const: 'create_credit_card_transaction' }, arguments: dataSchema({ requestId: { type: 'string', format: 'uuid' }, cardId: idSchema, totalAmount: amount, periods: { type: 'integer', minimum: 1, maximum: 60 }, purchaseDate: date, description: text }) }),
+            dataSchema({ targetTool: { const: 'create_credit_card_transaction' }, arguments: dataSchema({ requestId: { type: 'string', format: 'uuid' }, cardId: idSchema, totalAmount: amount, periods: { type: 'integer', minimum: 1, maximum: 60 }, purchaseDate: date, description: text, categoryId: idSchema }, ['requestId', 'cardId', 'totalAmount', 'periods', 'purchaseDate', 'description']) }),
         ],
     },
     create_transaction: dataSchema({ requestId: { type: 'string', format: 'uuid' }, transaction: transactionSchema }),
-    create_credit_card_transaction: dataSchema({ requestId: { type: 'string', format: 'uuid' }, creditCardTransaction: creditSchema }),
+    create_credit_card_transaction: dataSchema({ requestId: { type: 'string', format: 'uuid' }, creditCardTransaction: creditSchema, warnings: arraySchema(text) }),
     list_categories: dataSchema({ items: arraySchema(categorySchema) }),
     list_payment_methods: dataSchema({ items: arraySchema(paymentSchema) }),
     list_credit_cards: pageSchema(cardSchema),

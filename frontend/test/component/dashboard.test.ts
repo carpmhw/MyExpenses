@@ -150,9 +150,10 @@ function mockDashboardActivityData(): void {
 }
 
 describe('Dashboard reliability states', () => {
-  // 未讀報告卡片另有專屬測試；這裡固定為沒有未讀，避免打到真實 fetch。
+  // 未讀報告與固定收支待辦卡片另有專屬測試；這裡固定為沒有項目，避免打到真實 fetch。
   beforeEach(() => {
     vi.spyOn(api.periodSummaries, 'unread').mockResolvedValue({ unreadCount: 0, latest: null })
+    vi.spyOn(api.recurringTransactions, 'pending').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 1 })
     vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
   })
 

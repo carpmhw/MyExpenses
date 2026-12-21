@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, inject, watch, onMounted } from 'vue'
-import { api } from '../../api'
+import { api, ApiError } from '../../api'
 import type { Category } from '../../types'
 import Card from '../../components/ui/Card.vue'
 import Button from '../../components/ui/Button.vue'
@@ -23,6 +23,12 @@ const pagination = usePagination(1, 15)
 const modalOpen = ref(false)
 const editingItem = ref<Category | null>(null)
 const form = ref({ name: '', type: 'Expense' as 'Income' | 'Expense', icon: '', color: '#6366F1', sortOrder: 0 })
+const typeError = ref('')
+
+/** 衝突只屬於當次編輯的類型；更換表單或修正類型後即可清除。 */
+watch([form, () => form.value.type], () => {
+  typeError.value = ''
+})
 
 const confirmOpen = ref(false)
 const deletingId = ref<number | null>(null)
@@ -72,6 +78,7 @@ function openEdit(item: Category) {
   modalOpen.value = true
 }
 
+/** 類型衝突時保留整份草稿，讓使用者改回原類型再儲存其他修改。 */
 async function save() {
   const errs = formErrors.value
   if (Object.keys(errs).length > 0) return
@@ -88,6 +95,10 @@ async function save() {
     modalOpen.value = false
     await fetchList()
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.code === 'category_type_in_use') {
+      typeError.value = e.detail ?? '此分類已有交易紀錄，無法變更類型。請改回原類型再儲存。'
+      return
+    }
     toast.error(e instanceof Error ? e.message : '儲存失敗')
   } finally {
     saving.value = false
@@ -113,6 +124,7 @@ async function doDelete() {
   }
 }
 
+/** 已使用的分類不能改變類型，重新整理也無法解除這類還原衝突。 */
 async function doRestoreDefaults() {
   restoring.value = true
   try {
@@ -122,6 +134,10 @@ async function doRestoreDefaults() {
     restoreConfirmOpen.value = false
     toast.success('分類已還原為系統預設')
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.code === 'category_type_in_use') {
+      toast.error('還原預設會改變已使用分類的收支類型，未儲存任何變更。')
+      return
+    }
     toast.error(e instanceof Error ? e.message : '還原失敗')
   } finally {
     restoring.value = false
@@ -174,6 +190,7 @@ watch(() => pagination.page.value, () => fetchList())
           <td class="py-3 px-4 w-[80px]">
             <div class="flex items-center gap-1">
               <button
+                :aria-label="`編輯分類：${item.name}`"
                 class="p-1.5 rounded-lg hover:bg-bg-raised text-text-secondary cursor-pointer transition-colors"
                 @click="openEdit(item)"
               >
@@ -203,12 +220,12 @@ watch(() => pagination.page.value, () => fetchList())
     <Modal :open="modalOpen" :title="editingItem ? '編輯分類' : '新增分類'" @update:open="modalOpen = $event">
       <form class="space-y-4" @submit.prevent="save">
         <div>
-          <label class="block text-sm font-medium text-text-primary mb-1">名稱</label>
-          <Input v-model="form.name" :error="formErrors.name" />
+          <label for="category-name" class="block text-sm font-medium text-text-primary mb-1">名稱</label>
+          <Input id="category-name" v-model="form.name" :error="formErrors.name" />
         </div>
-        <div>
-          <label class="block text-sm font-medium text-text-primary mb-1">類型</label>
-          <Select v-model="form.type" :options="typeOptions" />
+        <div aria-live="polite">
+          <label for="category-type" class="block text-sm font-medium text-text-primary mb-1">類型</label>
+          <Select id="category-type" v-model="form.type" :options="typeOptions" :error="typeError" />
         </div>
         <div>
           <label class="block text-sm font-medium text-text-primary mb-1">圖示</label>

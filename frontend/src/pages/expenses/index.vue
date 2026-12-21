@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, onScopeDispose, inject } from 'vue'
 import { ApiError, api } from '../../api'
-import type { Category, Transaction, PaymentMethod } from '../../types'
+import type { Category, Transaction, PaymentMethod, TransactionTemplate } from '../../types'
 import Card from '../../components/ui/Card.vue'
 import Button from '../../components/ui/Button.vue'
 import DataTable from '../../components/ui/DataTable.vue'
@@ -9,6 +9,7 @@ import Modal from '../../components/ui/Modal.vue'
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue'
 import Icon from '../../components/ui/Icon.vue'
 import TransactionForm from '../../components/transactions/TransactionForm.vue'
+import SaveTemplateDialog from '../../components/transactions/SaveTemplateDialog.vue'
 import { usePagination } from '../../composables/usePagination'
 import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
 import { formatMoney } from '../../utils/format'
@@ -22,7 +23,9 @@ import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
 import { useSidebar } from '../../composables/useSidebar'
 import { recordTransactionUsage } from '../../composables/useTransactionShortcuts'
-import { useQuickEntryTarget } from '../../composables/useQuickEntry'
+import { useQuickEntryTarget, type QuickEntryKind } from '../../composables/useQuickEntry'
+import { createIdempotencyKeyState } from '../../utils/idempotency'
+import { createTransactionFromTemplate, templateDraftFromTransaction, type TemplateDraft } from '../../utils/transactionTemplate'
 import QueryState from '../../components/ui/QueryState.vue'
 import {
   createInitialTransactionForm,
@@ -97,6 +100,19 @@ const draftNotices = ref<string[]>([])
 const successNotice = ref<string | null>(null)
 const submissionNotice = ref<string | null>(null)
 const uncertainSubmission = ref(false)
+const formRef = ref<{ isDirty: () => boolean } | null>(null)
+// 一般新增一律帶冪等鍵：內容不變的重送沿用原鍵，伺服器回放而不重複建立；內容改變即換新鍵。
+const transactionIdempotency = createIdempotencyKeyState()
+// 結果不明時保留原命令，讓使用者以原內容、原鍵重試。
+const lastSubmission = ref<{ command: TransactionFormCommand; intent: TransactionSubmitIntent } | null>(null)
+const canRetrySubmission = computed(() => uncertainSubmission.value && lastSubmission.value?.command.kind === 'create')
+const saveTemplateOpen = ref(false)
+const templateDraft = ref<TemplateDraft | null>(null)
+const replaceConfirmOpen = ref(false)
+let pendingReplace: (() => void) | null = null
+// 每次開啟表單都遞增；套用範本需等參考資料，等待期間若已開啟其他表單則放棄套用。
+let draftSession = 0
+let referenceLoad: Promise<void> = Promise.resolve()
 
 const confirmOpen = ref(false)
 const deletingId = ref<number | null>(null)
@@ -124,7 +140,7 @@ const selectedCategoryName = computed(() =>
 const filterSummary = computed(() => `${startDate.value} ~ ${endDate.value} · ${selectedCategoryName.value ?? '全部類別'}`)
 
 type TransactionMutationInput =
-  | Extract<TransactionFormCommand, { kind: 'create' }>
+  | (Extract<TransactionFormCommand, { kind: 'create' }> & { idempotencyKey: string })
   | Extract<TransactionFormCommand, { kind: 'update' }>
 
 const transactionQuery = useAsyncQuery({
@@ -177,7 +193,7 @@ const transactionListError = computed(() => transactionQuery.status.value === 's
 
 const transactionMutation = useAsyncMutation<TransactionMutationInput, unknown>({
   mutate: input => {
-    if (input.kind === 'create') return api.transactions.create(input.data)
+    if (input.kind === 'create') return api.transactions.create(input.data, input.idempotencyKey)
     return api.transactions.update(input.id, input.data)
   },
   classifyError: error => ({ uncertain: !(error instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(error.status ?? 0)) }),
@@ -267,13 +283,12 @@ function getDefaultEndDate() {
   return resolveDefaultPeriod(timeZone.getToday(), () => getCurrentMonthRange(new Date(), timeZone.timeZoneId.value)).end
 }
 
-// 載入交易表單使用的分類選項並保留失敗狀態。
+/** 範本可能引用管理列表後續頁的分類，必須取齊再解析。 */
 async function fetchCategories() {
   categoriesLoading.value = true
   categoriesError.value = null
   try {
-    const result = await api.categories.list({ pageSize: 999 })
-    categories.value = result.items
+    categories.value = await api.categories.all()
   } catch (error) {
     categoriesError.value = error instanceof ApiError ? error.userMessage : '分類資料載入失敗，請重試。'
   } finally {
@@ -293,54 +308,100 @@ onScopeDispose(() => {
   if (searchTimer) clearTimeout(searchTimer)
 })
 
-// 重置交易表單並開始一次新的建立操作；快速新增指定類型時不改動目前的收支分頁與列表篩選。
-function openCreate(type?: TransactionType) {
-  if (!guardAmountEdit(toast.error)) return
-  editingItem.value = null
-  form.value = createInitialTransactionForm(
-    timeZone.getToday(),
-    categories.value,
-    type ?? (activeTab.value !== 'all' ? activeTab.value : 'Expense'),
-  )
-  draftNotices.value = []
+/**
+ * 以指定內容開啟一份全新的表單：清除上一份的送出結果、重試命令與冪等鍵，
+ * 讓新草稿不沿用任何前次交易身分。四種開啟方式共用，避免漏清狀態。
+ */
+function showForm(values: TransactionFormValues, notices: string[], editing: Transaction | null) {
+  draftSession++
+  editingItem.value = editing
+  form.value = values
+  draftNotices.value = notices
   submissionError.value = null
   submissionNotice.value = null
   successNotice.value = null
   uncertainSubmission.value = false
+  lastSubmission.value = null
+  transactionIdempotency.clear()
   transactionMutation.reset()
   formKey.value += 1
   modalOpen.value = true
+}
+
+// 重置交易表單並開始一次新的建立操作；快速新增指定類型時不改動目前的收支分頁與列表篩選。
+function openCreate(type?: TransactionType) {
+  if (!guardAmountEdit(toast.error)) return
+  showForm(createInitialTransactionForm(
+    timeZone.getToday(),
+    categories.value,
+    type ?? (activeTab.value !== 'all' ? activeTab.value : 'Expense'),
+  ), [], null)
 }
 
 // 將伺服器交易載入編輯表單並清除殘留的建立狀態。
 function openEdit(item: Transaction) {
   if (!guardAmountEdit(toast.error)) return
-  editingItem.value = item
-  form.value = createTransactionFormFromItem(item)
-  draftNotices.value = []
-  submissionError.value = null
-  submissionNotice.value = null
-  successNotice.value = null
-  uncertainSubmission.value = false
-  transactionMutation.reset()
-  formKey.value += 1
-  modalOpen.value = true
+  showForm(createTransactionFormFromItem(item), [], item)
 }
 
 // 以既有一般交易建立新增草稿；editingItem 保持為空，因此只會送出 create 命令。
 function openCopy(item: Transaction) {
   if (!guardAmountEdit(toast.error)) return
-  editingItem.value = null
   const copy = createTransactionCopy(item, timeZone.getToday(), categories.value, paymentMethods.value)
-  form.value = copy.values
-  draftNotices.value = copy.notices
-  submissionError.value = null
-  submissionNotice.value = null
-  successNotice.value = null
-  uncertainSubmission.value = false
-  transactionMutation.reset()
-  formKey.value += 1
-  modalOpen.value = true
+  showForm(copy.values, copy.notices, null)
+}
+
+/**
+ * 以範本開啟新草稿。必須等分類與支付方式載入後才解析參照，否則無法分辨「未指定」與「已失效」；
+ * 載入失敗時不開啟半套的草稿，請使用者重新套用。等待期間若已開啟其他表單則放棄。
+ */
+async function openTemplate(template: TransactionTemplate) {
+  if (!guardAmountEdit(toast.error)) return
+  const session = ++draftSession
+  await referenceLoad
+  if (session !== draftSession) return
+  if (!referenceDataReady.value) {
+    toast.error('分類或支付方式資料載入失敗，未套用範本；請稍後再從快速新增選擇範本。')
+    return
+  }
+  const draft = createTransactionFromTemplate(template, timeZone.getToday(), categories.value, paymentMethods.value)
+  showForm(draft.values, draft.notices, null)
+}
+
+/** 快速新增的入口；表單已開啟且使用者改過內容時，先確認是否捨棄，不默默覆蓋手動輸入。 */
+function handleQuickEntry(kind: QuickEntryKind, template: TransactionTemplate | null) {
+  const open = () => template ? void openTemplate(template) : openCreate(kind as TransactionType)
+  if (modalOpen.value && formRef.value?.isDirty()) {
+    pendingReplace = open
+    replaceConfirmOpen.value = true
+    return
+  }
+  open()
+}
+
+/** 使用者確認捨棄目前草稿後，才開啟新的草稿。 */
+function confirmReplaceDraft() {
+  const open = pendingReplace
+  pendingReplace = null
+  replaceConfirmOpen.value = false
+  open?.()
+}
+
+/** 從表單另存範本：只開啟範本對話框，不影響交易草稿或其送出狀態。 */
+function openSaveTemplate(values: TransactionFormValues) {
+  templateDraft.value = templateDraftFromTransaction(values, paymentMethods.value)
+  saveTemplateOpen.value = true
+}
+
+/** 範本儲存成功的回饋與記帳結果分開呈現，明確告知未建立交易。 */
+function handleTemplateSaved(template: TransactionTemplate) {
+  toast.success(`已儲存範本「${template.name}」，尚未建立交易`)
+}
+
+/** 以結果不明的原命令重送；內容未變，因此沿用同一把冪等鍵。 */
+function retrySubmission() {
+  const last = lastSubmission.value
+  if (last) void save(last.command, last.intent)
 }
 
 /**
@@ -355,12 +416,17 @@ async function save(command: TransactionFormCommand, intent: TransactionSubmitIn
   submissionNotice.value = null
   successNotice.value = null
   uncertainSubmission.value = false
+  lastSubmission.value = { command, intent }
   try {
-    await transactionMutation.submit(command)
+    await transactionMutation.submit(command.kind === 'create'
+      ? { ...command, idempotencyKey: transactionIdempotency.prepare(command.data) }
+      : command)
   } catch (e) {
     if (transactionMutation.uncertain.value) {
       uncertainSubmission.value = true
-      submissionNotice.value = '無法確認交易是否已建立；請先重新整理交易列表，避免重複送出。'
+      submissionNotice.value = command.kind === 'create'
+        ? '無法確認交易是否已建立；可用原內容重試（不會重複建立），或重新整理交易列表確認。'
+        : '無法確認交易是否已更新；請先重新整理交易列表確認。'
     } else {
       submissionError.value = e instanceof ApiError ? e.userMessage : '儲存失敗'
       toast.error(submissionError.value)
@@ -368,6 +434,8 @@ async function save(command: TransactionFormCommand, intent: TransactionSubmitIn
     return
   }
 
+  lastSubmission.value = null
+  transactionIdempotency.clear()
   recordTransactionUsage({ categoryId: command.data.categoryId ?? null, paymentMethodId: command.data.paymentMethodId ?? null })
   const savedLabel = command.data.description ?? ''
   if (continuing) {
@@ -432,13 +500,12 @@ function toggleExpanded(id: number) {
   expandedIds.value = next
 }
 
-// 載入支付方式選項並保留可供表單重試的失敗狀態。
+/** 使用完整支付方式清單，避免套用範本時誤判參照已失效。 */
 async function fetchPaymentMethods() {
   paymentMethodsLoading.value = true
   paymentMethodsError.value = null
   try {
-    const result = await api.paymentMethods.list({ pageSize: 999 })
-    paymentMethods.value = result.items
+    paymentMethods.value = await api.paymentMethods.all()
   } catch (error) {
     paymentMethodsError.value = error instanceof ApiError ? error.userMessage : '支付方式資料載入失敗，請重試。'
   } finally {
@@ -448,7 +515,8 @@ async function fetchPaymentMethods() {
 
 // 重試普通交易表單所需的分類與支付方式資料查詢。
 async function retryReferenceData() {
-  await Promise.all([fetchCategories(), fetchPaymentMethods()])
+  referenceLoad = Promise.all([fetchCategories(), fetchPaymentMethods()]).then(() => undefined)
+  await referenceLoad
 }
 
 // 送出期間拒絕外部關閉事件，避免遺失正在處理的交易狀態。
@@ -466,7 +534,7 @@ onMounted(() => {
   void retryReferenceData()
 })
 
-useQuickEntryTarget(['Expense', 'Income'], kind => openCreate(kind as TransactionType))
+useQuickEntryTarget(['Expense', 'Income'], handleQuickEntry)
 </script>
 
 <template>
@@ -767,6 +835,7 @@ useQuickEntryTarget(['Expense', 'Income'], kind => openCreate(kind as Transactio
     >
       <TransactionForm
         v-if="modalOpen"
+        ref="formRef"
         :key="formKey"
         :initial-value="form"
         :categories="categories"
@@ -780,12 +849,27 @@ useQuickEntryTarget(['Expense', 'Income'], kind => openCreate(kind as Transactio
         :submission-uncertain="submissionUncertain"
         :draft-notices="draftNotices"
         :success-notice="successNotice"
+        :can-retry-submission="canRetrySubmission"
         @submit="save"
+        @retry-submission="retrySubmission"
+        @save-template="openSaveTemplate"
         @cancel="modalOpen = false"
         @retry-reference-data="retryReferenceData"
         @refresh-transactions="refreshTransactionList"
       />
     </Modal>
+
+    <SaveTemplateDialog v-model:open="saveTemplateOpen" :draft="templateDraft" @saved="handleTemplateSaved" />
+
+    <ConfirmDialog
+      :open="replaceConfirmOpen"
+      title="捨棄目前的草稿？"
+      description="目前的新增表單有尚未儲存的修改，開啟新的草稿會捨棄這些內容。"
+      confirm-text="捨棄並開啟"
+      variant="warning"
+      @update:open="replaceConfirmOpen = $event"
+      @confirm="confirmReplaceDraft"
+    />
 
     <ConfirmDialog
       :open="confirmOpen"

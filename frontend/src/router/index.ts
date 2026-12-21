@@ -43,6 +43,12 @@ const router = createRouter({
       meta: { title: '信用卡交易' },
     },
     {
+      path: '/consumption',
+      name: 'consumption',
+      component: () => import('../pages/consumption/index.vue'),
+      meta: { title: '消費明細' },
+    },
+    {
       path: '/reports',
       name: 'reports',
       component: () => import('../pages/reports/index.vue'),
@@ -59,6 +65,18 @@ const router = createRouter({
       name: 'summary-detail',
       component: () => import('../pages/summaries/detail.vue'),
       meta: { title: '總結報告' },
+    },
+    {
+      path: '/templates',
+      name: 'templates',
+      component: () => import('../pages/templates/index.vue'),
+      meta: { title: '常用範本' },
+    },
+    {
+      path: '/recurring',
+      name: 'recurring',
+      component: () => import('../pages/recurring/index.vue'),
+      meta: { title: '固定收支' },
     },
     {
       path: '/categories',

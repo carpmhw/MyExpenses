@@ -81,7 +81,8 @@ def test_desktop_quick_entry_menu_cancel_restores_focus_and_choice_opens_income(
     mocked_page.keyboard.press("Enter")
 
     menu = mocked_page.get_by_role("menu")
-    expect(menu.get_by_role("menuitem")).to_have_text(["支出", "收入", "信用卡消費", "提款"])
+    # 沒有範本時，常用範本區只剩「管理範本」入口。
+    expect(menu.get_by_role("menuitem")).to_have_text(["支出", "收入", "信用卡消費", "提款", "管理範本"])
     mocked_page.keyboard.press("Escape")
     expect(menu).to_be_hidden()
     expect(trigger).to_be_focused()

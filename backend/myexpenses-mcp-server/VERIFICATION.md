@@ -53,3 +53,36 @@ API 測試路徑以上均以 `backend/` 為起點。MCP 測試為 Node test runn
 - 跨服務並行測試使用獨立 SQLite 連線與同步屏障；未進行獨立 OS 程序的資料庫壓力測試。
 - 未執行瀏覽器 E2E 或任意 LLM 自然語言理解測試。固定 tool trace 是可檢查的分派契約，不是語言模型成功率保證。
 - `openspec/` 被現有 `.gitignore` 忽略；spec、design、tasks 的修改留在本機。未自行變更忽略政策、強制加入 Git、提交或封存。
+
+# 刷卡分類與跨來源消費查詢驗證
+
+對應 OpenSpec change：`integrate-consumption-categories`。本節補充上方紀錄，只列此 change 新增或改變的契約。
+
+## 自動化結果
+
+| 命令與執行位置 | 結果 |
+| --- | --- |
+| repository root：`dotnet test backend/MyExpenses.Api.Tests/MyExpenses.Api.Tests.csproj` | 1036 通過，0 失敗，0 略過 |
+| repository root：`npm --prefix backend/myexpenses-mcp-server test` | 42 通過，0 失敗，包含 TypeScript 建置；`dist/` 由同次建置產生 |
+| repository root：`npm --prefix frontend run typecheck`／`test`／`build` | 型別檢查通過；Node 75、Vitest 530 通過；建置與入口大小檢查通過 |
+| repository root：`npm --prefix frontend run test:e2e` | Firefox 79 通過，1 略過（real-stack） |
+| repository root：`git diff --check` | 通過 |
+
+## 證據對照
+
+| 契約 | 測試位置 |
+| --- | --- |
+| 升級後歷史刷卡留空、已用類別不可刪、原期款完整 | `MyExpenses.Api.Tests/Services/InstallmentCategoryMigrationTests.cs` |
+| 省略分類維持舊雜湊與回放、非法分類 400、同鍵換分類 409 | `Endpoints/InstallmentCategoryContractTests.cs` |
+| 補分類只限 owner、token 403、清除、已繳／匯款關聯／超限歷史與舊交易逐欄不變 | `Endpoints/InstallmentCategoryContractTests.cs` |
+| 一般 150＋刷卡 500＝650、未分類 1 筆 200、刷卡來源分類查詢、分類篩選與分頁前的未分類涵蓋 | `Endpoints/ConsumptionQueryContractTests.cs` |
+| 刷卡準備固定唯一支出類別、未指定不帶欄位、歧義與收入類別追問 | MCP `src/index.test.ts` 的 credit purchase preparation 測試 |
+| 建立時轉送分類、舊封包回放、同鍵衝突、舊後端未保存分類的警告 | MCP `src/index.test.ts` 的 credit purchase create 測試 |
+| 刷卡分類查詢轉送、缺少未分類涵蓋或 coverage 時拒絕、舊後端限制提示 | MCP `src/index.test.ts` 的 consumption category 測試 |
+| 刷卡明細帶實際分類，舊回應標示 `categoryAvailable=false` | MCP `src/index.test.ts` 的 credit card details 測試 |
+
+## 相容性
+
+- **Breaking**：`search_consumption` 指定 `categoryId` 時改為同時納入已分類刷卡。只查普通消費須帶 `source=ordinary`，其結果與分類上線前相同（由 `ConsumptionQueryContractTests` 的 `source=ordinary` 案例驗證）。
+- 舊的無分類 `create_credit_card_transaction` 封包仍送出相同 body，可回放原收據。
+- MCP 不提供補分類工具；API scope 不涵蓋分類專用路由。

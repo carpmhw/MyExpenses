@@ -36,6 +36,8 @@ const props = withDefaults(defineProps<{
   draftNotices?: string[]
   /** 上一筆已確認寫入的提示；連續新增時顯示在新草稿上方。 */
   successNotice?: string | null
+  /** 結果不明的新增已帶冪等鍵，可用原內容與原鍵安全重送。 */
+  canRetrySubmission?: boolean
 }>(), {
   editing: null,
   submitting: false,
@@ -47,6 +49,7 @@ const props = withDefaults(defineProps<{
   submissionUncertain: false,
   draftNotices: () => [],
   successNotice: null,
+  canRetrySubmission: false,
 })
 
 const emit = defineEmits<{
@@ -54,6 +57,8 @@ const emit = defineEmits<{
   cancel: []
   retryReferenceData: []
   refreshTransactions: []
+  retrySubmission: []
+  saveTemplate: [values: TransactionFormValues]
 }>()
 
 const form = reactive<TransactionFormValues>(cloneTransactionForm(props.initialValue))
@@ -61,6 +66,8 @@ const touched = reactive<Record<string, boolean>>({})
 const submitted = ref(false)
 // 使用者明確選過（含清空）的欄位；延遲到達的預設值不得覆蓋這些決定。
 const manualSelections = reactive({ category: false, payment: false })
+// 使用者是否實際改過草稿；程式套用的預設或範本不算，供父層決定取代草稿前是否需確認。
+const dirty = ref(false)
 // 新增時空白備註收合以縮短表單；複製或編輯帶有備註時必須展開，避免隱藏會被送出的內容。
 const notesExpanded = ref(Boolean(props.initialValue.notes) || Boolean(props.editing))
 const formElement = ref<HTMLFormElement | null>(null)
@@ -149,12 +156,14 @@ const orderedErrors = computed(() => fieldOrder.value
 // 使用者選擇或清空類別；記錄為手動決定，之後不再自動套用預設。
 function chooseCategory(id: number | null): void {
   manualSelections.category = true
+  dirty.value = true
   form.categoryId = id
 }
 
 // 使用者選擇或清空支付方式；記錄為手動決定。
 function choosePayment(id: number | null): void {
   manualSelections.payment = true
+  dirty.value = true
   form.paymentMethodId = id
 }
 
@@ -209,6 +218,7 @@ function resetFromProps(values: TransactionFormValues): void {
   submitted.value = false
   manualSelections.category = false
   manualSelections.payment = false
+  dirty.value = false
   notesExpanded.value = Boolean(values.notes) || Boolean(props.editing)
   synchronizeDomainState()
   focusFirstField()
@@ -237,10 +247,18 @@ watch(
 )
 
 onMounted(focusFirstField)
+
+/** 以目前畫面上的值另存範本；先同步相容性，避免保存已被清除的選項。 */
+function requestSaveTemplate(): void {
+  synchronizeDomainState()
+  emit('saveTemplate', cloneTransactionForm(form))
+}
+
+defineExpose({ isDirty: () => dirty.value })
 </script>
 
 <template>
-  <form ref="formElement" class="space-y-4" novalidate @submit.prevent="handleSubmit('close')">
+  <form ref="formElement" class="space-y-4" novalidate @submit.prevent="handleSubmit('close')" @input="dirty = true">
     <div
       v-if="submitted && (Object.keys(displayedErrors).length > 0 || !referenceDataReady || referenceError)"
       ref="errorSummary"
@@ -266,7 +284,10 @@ onMounted(focusFirstField)
     </div>
     <div v-if="submissionNotice" ref="submissionNoticeElement" role="status" aria-live="polite" tabindex="-1" class="flex items-center justify-between gap-3 rounded-lg border border-color-warning-text/40 bg-color-warning-bg px-3 py-2 text-sm text-color-warning-text focus:outline-none focus:ring-2 focus:ring-focus-ring">
       <span>{{ submissionNotice }}</span>
-      <Button type="button" variant="ghost" @click="emit('refreshTransactions')">重新整理交易列表</Button>
+      <div class="flex shrink-0 flex-wrap justify-end gap-2">
+        <Button v-if="canRetrySubmission" type="button" variant="ghost" :disabled="props.submitting" @click="emit('retrySubmission')">以原內容重試</Button>
+        <Button type="button" variant="ghost" @click="emit('refreshTransactions')">重新整理交易列表</Button>
+      </div>
     </div>
 
     <div v-if="successNotice" role="status" aria-live="polite" class="rounded-lg border border-color-income-text/40 bg-color-income-bg px-3 py-2 text-sm text-color-income-text">
@@ -438,6 +459,7 @@ onMounted(focusFirstField)
     </div>
 
     <div class="flex flex-col-reverse gap-3 pt-2 sm:flex-row sm:justify-end">
+      <Button type="button" variant="ghost" class="min-h-11 sm:mr-auto" :disabled="props.submitting" @click="requestSaveTemplate">另存為範本</Button>
       <Button type="button" variant="ghost" class="min-h-11" :disabled="props.submitting" @click="emit('cancel')">取消</Button>
       <Button
         v-if="!editing"

@@ -13,6 +13,8 @@ public class Installment
     public int Id { get; set; }
     public int? TransactionId { get; set; }
     public int? CardId { get; set; }
+    /// <summary>刷卡消費的支出類別；歷史資料為 null 代表未分類，不由描述或舊普通交易推斷。</summary>
+    public int? CategoryId { get; set; }
     public decimal TotalAmount { get; set; }
     public int Periods { get; set; }
     public decimal PerPeriod { get; set; }
@@ -45,5 +47,6 @@ public class Installment
 
     public Transaction? Transaction { get; set; }
     public CreditCard? Card { get; set; }
+    public Category? Category { get; set; }
     public ICollection<InstallmentPayment> Payments { get; set; } = new List<InstallmentPayment>();
 }

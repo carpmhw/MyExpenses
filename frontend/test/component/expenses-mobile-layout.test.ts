@@ -67,8 +67,8 @@ function mockTransactions() {
 
 /** 掛載交易頁並提供分類、支付方式與 toast 依賴。 */
 async function mountExpenses() {
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [category], total: 1, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [cash], total: 1, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([category])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([cash])
   const router = createTestRouter()
   await router.push('/')
   await router.isReady()

@@ -87,8 +87,8 @@ describe('Sidebar responsive presentation', () => {
 
   it('retains every navigation icon and hides compact-only text and section headings', async () => {
     const labels = [
-      '儀表板', '交易明細', '提款與轉帳', '信用卡交易', '銀行帳戶', '信用卡管理', '股票', '財務快照',
-      '報表分析', '總結報告', '業務排程', '分類管理', '支付方式管理', '使用者設定',
+      '儀表板', '交易明細', '提款與轉帳', '信用卡交易', '常用範本', '固定收支', '銀行帳戶', '信用卡管理', '股票', '財務快照',
+      '消費明細', '報表分析', '總結報告', '業務排程', '分類管理', '支付方式管理', '使用者設定',
     ]
     const { wrapper } = await mountSidebar({ isCollapsed: true })
 

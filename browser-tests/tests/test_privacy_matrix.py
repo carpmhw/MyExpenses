@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page, Route, expect
 
-from tests.test_mobile_finance_layout import route_json
+from tests.conftest import route_json, route_reference_options
 
 
 UNIQUE = 987654.32
@@ -37,7 +37,7 @@ def privacy_api(route: Route) -> None:
     elif path.endswith("/installments"):
         route_json(route, {**page, "items": [{"id": 7, "transactionId": None, "cardId": 5, "card": CARD, "totalAmount": UNIQUE, "periods": 1, "perPeriod": UNIQUE, "remainingPeriods": 1, "status": "Active", "purchaseDate": "2026-12-01", "createdAt": "2026-12-01T00:00:00Z", "description": "隱私消費", "transaction": None, "payments": []}], "summary": {"totalCount": 1, "activeCount": 1, "dueAmount": UNIQUE, "duePaymentCount": 1}})
     elif path.endswith("/credit-cards"):
-        route_json(route, {**page, "items": [CARD]})
+        route_reference_options(route, [CARD])
     elif path.endswith("/bank-accounts"):
         route_json(route, {**page, "items": [ACCOUNT], "baseCurrency": "TWD", "totalBalanceInBaseCurrency": UNIQUE, "exchangeRateUpdatedAt": None, "exchangeRateIsStale": False, "conversionAvailable": True})
     elif path.endswith("/snapshots"):

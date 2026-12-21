@@ -1,8 +1,8 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import InstallmentsPage from '../../src/pages/installments/index.vue'
-import { api } from '../../src/api'
-import type { Installment } from '../../src/types'
+import { ApiError, api } from '../../src/api'
+import type { Category, Installment } from '../../src/types'
 import { mountWithAppProviders } from '../support/render'
 
 // 等待信用卡交易頁的查詢與表單更新完成。
@@ -50,8 +50,15 @@ const onePeriodInstallment: Installment = {
   }],
 }
 
-// 建立信用卡交易頁所需的穩定 API 回應。
+const categories: Category[] = [
+  { id: 7, name: '飲食', type: 'Expense', icon: 'utensils', color: '#f00', sortOrder: 1 },
+  { id: 8, name: '交通', type: 'Expense', icon: 'car', color: '#0f0', sortOrder: 2 },
+  { id: 9, name: '薪資', type: 'Income', icon: 'wallet', color: '#00f', sortOrder: 3 },
+]
+
+/** 使用完整選項陣列，讓交易列表分頁不影響可用分類與卡片。 */
 function mockPageData(items: Installment[] = [], cards = [card]): void {
+  vi.spyOn(api.categories, 'all').mockResolvedValue(categories)
   vi.spyOn(api.installments, 'list').mockResolvedValue({
     items,
     total: items.length,
@@ -64,7 +71,7 @@ function mockPageData(items: Installment[] = [], cards = [card]): void {
       duePaymentCount: items.reduce((count, item) => count + item.payments.filter(payment => !payment.isPaid).length, 0),
     },
   })
-  vi.spyOn(api.creditCards, 'list').mockResolvedValue({ items: cards, total: cards.length, page: 1, pageSize: 999 })
+  vi.spyOn(api.creditCards, 'all').mockResolvedValue(cards)
   vi.spyOn(api.installments, 'unpaidGroups').mockResolvedValue({ items: [], groupCount: 0, paymentCount: 0, totalAmount: 0, recentThrough: '2027-01-31', recentAmount: 0 })
 }
 
@@ -267,9 +274,9 @@ describe('信用卡交易表單', () => {
 
   it('信用卡選項載入失敗時顯示錯誤並提供重試', async () => {
     mockPageData()
-    const cards = vi.mocked(api.creditCards.list)
+    const cards = vi.mocked(api.creditCards.all)
       .mockRejectedValueOnce(new Error('cards unavailable'))
-      .mockResolvedValueOnce({ items: [card], total: 1, page: 1, pageSize: 999 })
+      .mockResolvedValueOnce([card])
     const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
     await flushPromises()
 
@@ -281,6 +288,137 @@ describe('信用卡交易表單', () => {
 
     expect(cards).toHaveBeenCalledTimes(2)
     expect(wrapper.text()).not.toContain('信用卡選項載入失敗')
+    wrapper.unmount()
+  })
+
+  it('新增時選填支出分類：未選不送欄位，選了才帶 categoryId，且收入類別不在選項內', async () => {
+    const create = vi.spyOn(api.installments, 'create').mockResolvedValue(onePeriodInstallment)
+    const { wrapper, dialog } = await openCreateForm()
+    const categorySelect = dialog.querySelector<HTMLSelectElement>('#credit-card-transaction-category')!
+    expect([...categorySelect.options].map(option => option.text)).toEqual(['未分類', '飲食', '交通'])
+    fillOnePeriodForm(dialog)
+
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty('categoryId')
+    wrapper.unmount()
+
+    const second = await openCreateForm()
+    fillOnePeriodForm(second.dialog)
+    const select = second.dialog.querySelector<HTMLSelectElement>('#credit-card-transaction-category')!
+    select.value = '7'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    second.dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+    expect(create.mock.calls[1]?.[0]).toMatchObject({ categoryId: 7 })
+    second.wrapper.unmount()
+  })
+
+  it('可選擇第 101 張卡及第 101 個支出分類建立刷卡交易', async () => {
+    const cards = Array.from({ length: 101 }, (_, i) => ({ ...card, id: i + 1, bankName: `銀行 ${i + 1}` }))
+    mockPageData([], cards)
+    vi.mocked(api.categories.all).mockResolvedValueOnce(Array.from({ length: 101 }, (_, i) => ({
+      ...categories[0], id: i + 201, name: `支出 ${i + 1}`,
+    })))
+    const create = vi.spyOn(api.installments, 'create').mockResolvedValue(onePeriodInstallment)
+    const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text().includes('新增'))!.trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')!
+    fillOnePeriodForm(dialog)
+    for (const [id, value] of [['card', '101'], ['category', '301']]) {
+      const select = dialog.querySelector<HTMLSelectElement>(`#credit-card-transaction-${id}`)!
+      expect(select.options).toHaveLength(102)
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    }
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ cardId: 101, categoryId: 301 }), expect.any(String))
+    wrapper.unmount()
+  })
+
+  it('分類選項載入失敗仍可建立未分類刷卡並提供重試', async () => {
+    const create = vi.spyOn(api.installments, 'create').mockResolvedValue(onePeriodInstallment)
+    const { wrapper, dialog } = await (async () => {
+      mockPageData()
+      vi.mocked(api.categories.all).mockRejectedValueOnce(new ApiError({ status: 500, userMessage: '分類暫時無法載入' }))
+      const mounted = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
+      await flushPromises()
+      await mounted.findAll('button').find(button => button.text().includes('新增'))!.trigger('click')
+      await flushPromises()
+      return { wrapper: mounted, dialog: document.body.querySelector('[role="dialog"]') as HTMLElement }
+    })()
+    expect(dialog.textContent).toContain('分類暫時無法載入，仍可儲存為未分類')
+    expect([...dialog.querySelectorAll('button')].some(button => button.textContent?.trim() === '重試分類選項')).toBe(true)
+    expect(dialog.querySelector<HTMLSelectElement>('#credit-card-transaction-category')!.disabled).toBe(true)
+    fillOnePeriodForm(dialog)
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty('categoryId')
+    wrapper.unmount()
+  })
+
+  it('補分類清除後重新查詢列表並顯示未分類', async () => {
+    const categorized = { ...onePeriodInstallment, categoryId: 7, categoryName: '飲食' }
+    mockPageData([categorized])
+    const list = vi.mocked(api.installments.list)
+    const cleared = { ...categorized, categoryId: null, categoryName: null }
+    // 伺服器確認清除後，下一次列表查詢才回傳未分類，驗證畫面來自重新查詢而非本機改寫。
+    const setCategory = vi.spyOn(api.installments, 'setCategory').mockImplementation(async () => {
+      mockPageData([cleared])
+      return cleared as never
+    })
+    const update = vi.spyOn(api.installments, 'update')
+    const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.find('tbody').text()).toContain('飲食')
+
+    await wrapper.find('button[aria-label="設定 一次付清測試 的分類"]').trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement
+    const select = dialog.querySelector<HTMLSelectElement>('#installment-category-select')!
+    expect(select.value).toBe('7')
+    select.value = ''
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    const callsBefore = list.mock.calls.length
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+
+    expect(setCategory).toHaveBeenCalledWith(7, null)
+    expect(update).not.toHaveBeenCalled()
+    expect(vi.mocked(api.installments.list).mock.calls.length).toBeGreaterThan(callsBefore)
+    expect(document.body.querySelector('#installment-category-select')).toBeNull()
+    expect(wrapper.find('tbody').text()).toContain('未分類')
+    wrapper.unmount()
+  })
+
+  it('補分類失敗時保留視窗與選擇，重試沿用同一目標值', async () => {
+    mockPageData([onePeriodInstallment])
+    const setCategory = vi.spyOn(api.installments, 'setCategory')
+      .mockRejectedValueOnce(new ApiError({ status: 503, userMessage: '服務暫時無法使用' }))
+      .mockResolvedValueOnce({ ...onePeriodInstallment, categoryId: 8, categoryName: '交通' } as never)
+    const wrapper = mountWithAppProviders(InstallmentsPage, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.find('button[aria-label="設定 一次付清測試 的分類"]').trigger('click')
+    await flushPromises()
+    const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement
+    const select = dialog.querySelector<HTMLSelectElement>('#installment-category-select')!
+    expect(select.value).toBe('')
+    select.value = '8'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+
+    expect(dialog.textContent).toContain('服務暫時無法使用')
+    expect(document.body.querySelector<HTMLSelectElement>('#installment-category-select')!.value).toBe('8')
+    dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click()
+    await flushPromises()
+    expect(setCategory).toHaveBeenNthCalledWith(1, 7, 8)
+    expect(setCategory).toHaveBeenNthCalledWith(2, 7, 8)
+    expect(document.body.querySelector('#installment-category-select')).toBeNull()
     wrapper.unmount()
   })
 })

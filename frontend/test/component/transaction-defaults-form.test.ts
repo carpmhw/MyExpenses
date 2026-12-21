@@ -130,7 +130,7 @@ for (const kind of ['withdrawal', 'installment'] as const) {
       vi.spyOn(api.settings, 'getTransactionDefaults').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(defaults(2))
       const wrapper = await mountPage()
       if (kind === 'withdrawal') vi.mocked(api.bankAccounts.list).mockResolvedValueOnce({ items: [...accounts, { ...accounts[0]!, id: 101 }], total: 101, page: 1, pageSize: 100, baseCurrency: 'TWD', totalBalanceInBaseCurrency: 300, exchangeRateUpdatedAt: null, exchangeRateIsStale: false, conversionAvailable: true })
-      else vi.mocked(api.creditCards.list).mockResolvedValueOnce({ items: [...cards, { ...cards[0]!, id: 101 }], total: 101, page: 1, pageSize: 100 })
+      else vi.spyOn(api.creditCards, 'all').mockResolvedValueOnce([...cards, { ...cards[0]!, id: 101 }])
       await open(wrapper)
       choose('101')
       Array.from(dialog().querySelectorAll('button')).find(button => button.textContent === '重試預設設定')!.click()

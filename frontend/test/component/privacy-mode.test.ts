@@ -34,8 +34,8 @@ async function mountExpenses() {
     items: [transaction], total: 1, page: 1, pageSize: 15,
     summary: { totalAmount: 987654.32, totalIncome: 0, totalExpense: 987654.32, count: 1, dailyAverage: 0, maxAmount: 987654.32 },
   })
-  vi.spyOn(api.categories, 'list').mockResolvedValue({ items: [transaction.category], total: 1, page: 1, pageSize: 999 })
-  vi.spyOn(api.paymentMethods, 'list').mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 999 })
+  vi.spyOn(api.categories, 'all').mockResolvedValue([transaction.category])
+  vi.spyOn(api.paymentMethods, 'all').mockResolvedValue([])
   const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() }
   const wrapper = mount(ExpensesPage, { attachTo: document.body, global: { plugins: [createTestRouter()], provide: { toast } } })
   await flush()

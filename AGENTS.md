@@ -15,6 +15,7 @@ MyExpenses 是單一 owner、自架式的個人財務管理系統，涵蓋收支
 | `backend/MyExpenses.Api/Models/` | 資料模型與 request／response 型別 |
 | `backend/MyExpenses.Api/Data/`、`backend/MyExpenses.Api/Migrations/` | EF Core mapping、資料正規化與 schema 演進 |
 | `backend/MyExpenses.Api.Tests/` | xUnit 服務、資料庫、API 契約與整合測試 |
+| `backend/MyExpenses.Api.Benchmarks/` | 手動執行的消費查詢量測（固定種子隔離 SQLite），不屬於常規測試；用法見該目錄 README |
 | `frontend/src/` | Vue 3、TypeScript、Vite、Tailwind CSS 4、Chart.js |
 | `frontend/src/api/`、`frontend/src/types/` | 共用 HTTP client、錯誤處理及 API 型別 |
 | `frontend/src/pages/`、`frontend/src/components/` | 路由頁面、領域元件及共用 UI |
