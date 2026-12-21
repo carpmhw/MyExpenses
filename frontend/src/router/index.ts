@@ -73,6 +73,12 @@ const router = createRouter({
       meta: { title: '常用範本' },
     },
     {
+      path: '/recurring',
+      name: 'recurring',
+      component: () => import('../pages/recurring/index.vue'),
+      meta: { title: '固定收支' },
+    },
+    {
       path: '/categories',
       name: 'categories',
       component: () => import('../pages/categories/index.vue'),

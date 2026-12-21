@@ -1,5 +1,5 @@
 import type {
-  Category, Transaction, TransactionDefaults, TransactionTemplate, TransactionTemplateRequest, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
+  Category, Transaction, TransactionDefaults, TransactionTemplate, TransactionTemplateRequest, RecurringRule, RecurringRuleRequest, RecurringRuleChangeRequest, RecurringRulePreview, RecurringPendingPage, RecurringHistoryPage, RecurringConfirmRequest, RecurringOccurrenceResult, Installment, CreditCard, UnpaidPaymentGroupsResponse, UnpaidPaymentItemsResponse,
   BankAccount, BankAccountListResponse, Stock, StockListResponse, Withdrawal, WithdrawalKind, WithdrawalListResponse, CreateWithdrawalRequest, UpdateWithdrawalRequest, PaymentMethod, PaginatedResponse,
   StockInstrumentType, StockMarket,
   StockMetadataUpdateRequest,
@@ -327,6 +327,37 @@ export const api = {
       request<TransactionTemplate>(`/transaction-templates/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
     delete: (id: number, context?: ApiRequestContext) =>
       request<void>(`/transaction-templates/${id}`, withRequestContext({ method: 'DELETE' }, context)),
+  },
+
+  // 固定收支只限瀏覽器 owner；讀取不寫入，確認與略過逐期處理，不會自動入帳。
+  recurringTransactions: {
+    list: (context?: ApiRequestContext) =>
+      request<RecurringRule[]>('/recurring-transactions', withRequestContext({}, context)),
+    preview: (data: RecurringRuleRequest, context?: ApiRequestContext) =>
+      request<RecurringRulePreview>('/recurring-transactions/preview', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    create: (data: RecurringRuleRequest, context?: ApiRequestContext) =>
+      request<RecurringRule>('/recurring-transactions', withRequestContext({ method: 'POST', body: JSON.stringify(data) }, context)),
+    update: (id: number, data: RecurringRuleChangeRequest, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}`, withRequestContext({ method: 'PUT', body: JSON.stringify(data) }, context)),
+    pause: (id: number, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}/pause`, withRequestContext({ method: 'POST' }, context)),
+    resume: (id: number, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}/resume`, withRequestContext({ method: 'POST' }, context)),
+    terminate: (id: number, context?: ApiRequestContext) =>
+      request<RecurringRule>(`/recurring-transactions/${id}/terminate`, withRequestContext({ method: 'POST' }, context)),
+    pending: (page: number, pageSize: number, context?: ApiRequestContext) =>
+      request<RecurringPendingPage>(`/recurring-transactions/pending?page=${page}&pageSize=${pageSize}`, withRequestContext({}, context)),
+    history: (page: number, pageSize: number, context?: ApiRequestContext) =>
+      request<RecurringHistoryPage>(`/recurring-transactions/history?page=${page}&pageSize=${pageSize}`, withRequestContext({}, context)),
+    // 結果不明時以原內容與原鍵重送，伺服器回放同一結果而不重複入帳。
+    confirm: (ruleId: number, dueDate: string, data: RecurringConfirmRequest, idempotencyKey: string, context?: ApiRequestContext) =>
+      request<RecurringOccurrenceResult>(`/recurring-transactions/${ruleId}/occurrences/${dueDate}/confirm`, withRequestContext({
+        method: 'POST',
+        headers: { 'Idempotency-Key': idempotencyKey },
+        body: JSON.stringify(data),
+      }, context)),
+    skip: (ruleId: number, dueDate: string, context?: ApiRequestContext) =>
+      request<RecurringOccurrenceResult>(`/recurring-transactions/${ruleId}/occurrences/${dueDate}/skip`, withRequestContext({ method: 'POST' }, context)),
   },
 
   installments: {

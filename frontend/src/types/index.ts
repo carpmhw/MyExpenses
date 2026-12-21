@@ -30,6 +30,131 @@ export interface TransactionTemplate extends TransactionTemplateRequest {
   updatedAt: string
 }
 
+/** 週期規則的記帳類型；刷卡規則每期確認時建立一筆單期刷卡。 */
+export type RecurringRuleKind = 'Income' | 'Expense' | 'CreditCard'
+
+/** 間隔單位；季、半年、年以 3、6、12 個月表示。 */
+export type RecurringIntervalUnit = 'Week' | 'Month'
+
+/** 規則狀態：Ended 為已過截止日，Terminated 為使用者終止。 */
+export type RecurringRuleStatus = 'Active' | 'Paused' | 'Ended' | 'Terminated'
+
+export type RecurringOccurrenceStatus = 'Confirmed' | 'Skipped'
+
+/** 參照狀態與範本相同：Invalid 須在確認時重新選擇。 */
+export interface RecurringReferences { category: TemplateReferenceState; paymentMethod: TemplateReferenceState; card: TemplateReferenceState }
+
+/** 新增規則或預覽回溯待辦；建立後只有金額與描述可改。 */
+export interface RecurringRuleRequest {
+  kind: RecurringRuleKind
+  amount: number
+  description: string
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+  isSubscription: boolean
+  startDate: string
+  intervalUnit: RecurringIntervalUnit
+  intervalCount: number
+  endDate: string | null
+}
+
+/** 修改金額與描述，隔天生效。 */
+export interface RecurringRuleChangeRequest { amount: number; description: string }
+
+/** 本曆年費用：計畫值依目前規則延續推估（排除略過），實際值為已入帳金額，兩者分列。 */
+export interface RecurringAnnualEstimate {
+  year: number
+  plannedAmount: number
+  plannedCount: number
+  basis: { amount: number; count: number }[]
+  actualAmount: number
+  actualCount: number
+}
+
+export interface RecurringRule {
+  id: number
+  kind: RecurringRuleKind
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+  isSubscription: boolean
+  startDate: string
+  intervalUnit: RecurringIntervalUnit
+  intervalCount: number
+  endDate: string | null
+  terminatedOn: string | null
+  status: RecurringRuleStatus
+  /** 今天生效的金額與描述。 */
+  amount: number
+  description: string
+  /** 隔天起生效、尚未套用的修改。 */
+  scheduledChange: { effectiveFrom: string; amount: number; description: string } | null
+  references: RecurringReferences
+  pendingCount: number
+  /** 今天之後第一個有效日期；已到期者列在待辦。 */
+  nextDueDate: string | null
+  annualEstimate: RecurringAnnualEstimate
+  createdAt: string
+  updatedAt: string
+}
+
+/** 儲存前預覽：回溯起日會立即產生的待辦數量。 */
+export interface RecurringRulePreview { pendingCount: number; firstPendingDate: string | null; nextDueDate: string | null }
+
+/** 一期待確認項目，內容為該到期日生效的規則版本。 */
+export interface RecurringPendingItem {
+  ruleId: number
+  dueDate: string
+  kind: RecurringRuleKind
+  isSubscription: boolean
+  amount: number
+  description: string
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+  references: RecurringReferences
+}
+
+export interface RecurringPendingPage { items: RecurringPendingItem[]; total: number; page: number; pageSize: number }
+
+export interface RecurringHistoryItem {
+  ruleId: number
+  dueDate: string
+  status: RecurringOccurrenceStatus
+  processedAtUtc: string
+  description: string
+  transactionId: number | null
+  installmentId: number | null
+  /** false 代表來源已刪除；該期不會重新成為待辦。 */
+  sourceAvailable: boolean
+}
+
+export interface RecurringHistoryPage { items: RecurringHistoryItem[]; total: number; page: number; pageSize: number }
+
+/** 確認草稿；只套用這一次，不回寫規則。 */
+export interface RecurringConfirmRequest {
+  amount: number
+  date: string
+  description: string
+  categoryId: number | null
+  paymentMethodId: number | null
+  cardId: number | null
+  notes: string | null
+}
+
+export interface RecurringOccurrenceResult {
+  ruleId: number
+  dueDate: string
+  status: RecurringOccurrenceStatus
+  transactionId: number | null
+  installmentId: number | null
+  replayed: boolean
+}
+
 export interface Category {
   id: number
   name: string

@@ -53,6 +53,14 @@ public class AppDbContext : DbContext
             {
                 nameof(Withdrawal.Description),
             },
+            [typeof(RecurringRule)] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                nameof(RecurringRule.Notes),
+            },
+            [typeof(RecurringRuleVersion)] = new HashSet<string>(StringComparer.Ordinal)
+            {
+                nameof(RecurringRuleVersion.Description),
+            },
             [typeof(TransactionTemplate)] = new HashSet<string>(StringComparer.Ordinal)
             {
                 nameof(TransactionTemplate.Name),
@@ -115,6 +123,10 @@ public class AppDbContext : DbContext
     public DbSet<PeriodSummarySettings> PeriodSummarySettings => Set<PeriodSummarySettings>();
     public DbSet<PeriodSummaryGenerationAttempt> PeriodSummaryGenerationAttempts => Set<PeriodSummaryGenerationAttempt>();
     public DbSet<TransactionTemplate> TransactionTemplates => Set<TransactionTemplate>();
+    public DbSet<RecurringRule> RecurringRules => Set<RecurringRule>();
+    public DbSet<RecurringRuleVersion> RecurringRuleVersions => Set<RecurringRuleVersion>();
+    public DbSet<RecurringRulePause> RecurringRulePauses => Set<RecurringRulePause>();
+    public DbSet<RecurringOccurrence> RecurringOccurrences => Set<RecurringOccurrence>();
 
     /// <summary>Normalizes allowlisted tracked strings before synchronously saving changes.</summary>
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
@@ -521,6 +533,51 @@ public class AppDbContext : DbContext
             e.Property(t => t.Description).HasMaxLength(500);
             e.Property(t => t.Notes).HasMaxLength(1000);
             e.HasIndex(t => t.Name);
+        });
+
+        // 週期規則的參照與來源交易刻意不設外鍵：不得阻止參照或交易刪除，失效與來源消失由讀取時判定。
+        modelBuilder.Entity<RecurringRule>(e =>
+        {
+            e.ToTable("RecurringRules");
+            e.Property(r => r.Kind).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(r => r.IntervalUnit).HasConversion<string>().HasMaxLength(10).IsRequired();
+            e.Property(r => r.StartDate).HasColumnType("TEXT").IsRequired();
+            e.Property(r => r.EndDate).HasColumnType("TEXT");
+            e.Property(r => r.TerminatedOn).HasColumnType("TEXT");
+            e.Property(r => r.Notes).HasMaxLength(1000);
+            e.HasMany(r => r.Versions).WithOne().HasForeignKey(v => v.RuleId).OnDelete(DeleteBehavior.Restrict);
+            e.HasMany(r => r.Pauses).WithOne().HasForeignKey(p => p.RuleId).OnDelete(DeleteBehavior.Restrict);
+            e.ToTable(t => t.HasCheckConstraint("CK_RecurringRules_IntervalCount", "IntervalCount >= 1"));
+        });
+
+        modelBuilder.Entity<RecurringRuleVersion>(e =>
+        {
+            e.ToTable("RecurringRuleVersions");
+            e.Property(v => v.EffectiveFrom).HasColumnType("TEXT").IsRequired();
+            e.Property(v => v.Amount).HasColumnType("decimal(18,2)").IsRequired();
+            e.Property(v => v.Description).HasMaxLength(500).IsRequired();
+            e.HasIndex(v => new { v.RuleId, v.EffectiveFrom }).IsUnique();
+        });
+
+        modelBuilder.Entity<RecurringRulePause>(e =>
+        {
+            e.ToTable("RecurringRulePauses");
+            e.Property(p => p.PausedOn).HasColumnType("TEXT").IsRequired();
+            e.Property(p => p.ResumedOn).HasColumnType("TEXT");
+            e.HasIndex(p => p.RuleId);
+        });
+
+        modelBuilder.Entity<RecurringOccurrence>(e =>
+        {
+            e.ToTable("RecurringOccurrences");
+            e.Property(o => o.DueDate).HasColumnType("TEXT").IsRequired();
+            e.Property(o => o.Status).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(o => o.IdempotencyKey).HasMaxLength(36);
+            e.HasOne<RecurringRule>().WithMany().HasForeignKey(o => o.RuleId).OnDelete(DeleteBehavior.Restrict);
+            // 每期只能有一個終態，雙連線同時確認或略過時由此唯一限制擋下第二個。
+            e.HasIndex(o => new { o.RuleId, o.DueDate }).IsUnique();
+            e.HasIndex(o => o.TransactionId);
+            e.HasIndex(o => o.InstallmentId);
         });
 
         modelBuilder.Entity<PeriodSummarySettings>(entity =>

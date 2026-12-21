@@ -30,7 +30,7 @@ public sealed class TransactionTemplateService(AppDbContext db, TimeProvider tim
         var templates = await db.TransactionTemplates.AsNoTracking()
             .OrderBy(item => item.Name).ThenBy(item => item.Id)
             .ToListAsync(cancellationToken);
-        var lookup = await LoadReferencesAsync(cancellationToken);
+        var lookup = await ReferenceLookup.LoadAsync(db, cancellationToken);
         return templates.Select(item => ToResponse(item, lookup)).ToList();
     }
 
@@ -38,13 +38,13 @@ public sealed class TransactionTemplateService(AppDbContext db, TimeProvider tim
     public async Task<TransactionTemplateResponse?> GetAsync(int id, CancellationToken cancellationToken = default)
     {
         var template = await db.TransactionTemplates.AsNoTracking().SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
-        return template is null ? null : ToResponse(template, await LoadReferencesAsync(cancellationToken));
+        return template is null ? null : ToResponse(template, await ReferenceLookup.LoadAsync(db, cancellationToken));
     }
 
     /// <summary>驗證後新增範本；任何欄位錯誤都不寫入。</summary>
     public async Task<TransactionTemplateResponse> CreateAsync(TransactionTemplateRequest request, CancellationToken cancellationToken = default)
     {
-        var lookup = await LoadReferencesAsync(cancellationToken);
+        var lookup = await ReferenceLookup.LoadAsync(db, cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var template = new TransactionTemplate { CreatedAt = now };
         Apply(template, Validate(request, lookup), now);
@@ -58,7 +58,7 @@ public sealed class TransactionTemplateService(AppDbContext db, TimeProvider tim
     {
         var template = await db.TransactionTemplates.SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (template is null) return null;
-        var lookup = await LoadReferencesAsync(cancellationToken);
+        var lookup = await ReferenceLookup.LoadAsync(db, cancellationToken);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         Apply(template, Validate(request, lookup), now);
         await db.SaveChangesAsync(cancellationToken);
@@ -145,30 +145,5 @@ public sealed class TransactionTemplateService(AppDbContext db, TimeProvider tim
             template.CategoryId, template.PaymentMethodId, template.CardId,
             template.Description, template.Notes, template.Periods,
             references, template.CreatedAt, template.UpdatedAt);
-    }
-
-    /// <summary>一次讀入三種參照的精簡資料；數量很小，讀全部比逐筆查詢簡單且一致。</summary>
-    private async Task<ReferenceLookup> LoadReferencesAsync(CancellationToken cancellationToken)
-    {
-        var categories = await db.Categories.AsNoTracking().ToDictionaryAsync(item => item.Id, item => item.Type, cancellationToken);
-        var paymentMethods = await db.PaymentMethods.AsNoTracking().ToDictionaryAsync(item => item.Id, item => item.SystemCode, cancellationToken);
-        var cards = await db.CreditCards.AsNoTracking().Select(item => item.Id).ToListAsync(cancellationToken);
-        return new ReferenceLookup(categories, paymentMethods, cards.ToHashSet());
-    }
-
-    /// <summary>參照存在性與相容性判斷；信用卡支付方式不適用一般收支範本。</summary>
-    private sealed record ReferenceLookup(
-        IReadOnlyDictionary<int, CategoryType> Categories,
-        IReadOnlyDictionary<int, string?> PaymentMethods,
-        IReadOnlySet<int> Cards)
-    {
-        public TemplateReferenceState CategoryState(int id, CategoryType expected)
-            => Categories.TryGetValue(id, out var type) && type == expected ? TemplateReferenceState.Valid : TemplateReferenceState.Invalid;
-
-        public TemplateReferenceState PaymentMethodState(int id)
-            => PaymentMethods.TryGetValue(id, out var code) && code != "credit-card" ? TemplateReferenceState.Valid : TemplateReferenceState.Invalid;
-
-        public TemplateReferenceState CardState(int id)
-            => Cards.Contains(id) ? TemplateReferenceState.Valid : TemplateReferenceState.Invalid;
     }
 }

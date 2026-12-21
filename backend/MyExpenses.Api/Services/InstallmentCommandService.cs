@@ -187,23 +187,7 @@ public sealed class InstallmentCommandService
         if (existing is not null)
             return (await LoadInstallmentAsync(existing.InstallmentId, cancellationToken)) with { Replayed = true };
 
-        InstallmentCommandValidator.ValidateSchedule(request.TotalAmount, request.Periods, request.PurchaseDate);
-        if (!request.CardId.HasValue)
-            throw SemanticError("請選擇信用卡");
-
-        var card = await _db.CreditCards.FirstOrDefaultAsync(
-            item => item.Id == request.CardId.Value,
-            cancellationToken);
-        if (card is null)
-            throw NotFoundError("信用卡不存在");
-
-        var category = await ResolveInstallmentCategoryAsync(request.CategoryId, cancellationToken);
-        if (request.TransactionId.HasValue && !await _db.Transactions.AnyAsync(
-                item => item.Id == request.TransactionId.Value,
-                cancellationToken))
-        {
-            throw NotFoundError("關聯交易不存在");
-        }
+        var plan = await ResolveStandaloneAsync(request, cancellationToken);
 
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -215,23 +199,7 @@ public sealed class InstallmentCommandService
                 return (await LoadInstallmentAsync(existing.InstallmentId, cancellationToken)) with { Replayed = true };
             }
 
-            var installment = new Installment
-            {
-                TransactionId = request.TransactionId,
-                CardId = card.Id,
-                TotalAmount = request.TotalAmount,
-                Periods = request.Periods,
-                PerPeriod = InstallmentScheduleCalculator.CalculateAmounts(request.TotalAmount, request.Periods)[0],
-                PurchaseDate = request.PurchaseDate,
-                Description = request.Description,
-                CategoryId = category?.Id,
-                CreatedAt = DateTime.UtcNow,
-            };
-            _db.Installments.Add(installment);
-            await _db.SaveChangesAsync(cancellationToken);
-
-            _db.InstallmentPayments.AddRange(BuildPayments(installment, card));
-            await _db.SaveChangesAsync(cancellationToken);
+            var installment = await WriteStandaloneAsync(plan, cancellationToken);
 
             _db.IdempotencyRecords.Add(new IdempotencyRecord
             {
@@ -256,6 +224,60 @@ public sealed class InstallmentCommandService
 
             throw ConflictError("分期無法完成，請稍後重試");
         }
+    }
+
+    /// <summary>
+    /// 驗證單獨刷卡的時程、信用卡、分類與關聯交易，不寫入。與 <see cref="WriteStandaloneAsync"/>
+    /// 一起構成可參與呼叫端資料庫交易的寫入核心，週期確認共用同一套規則。
+    /// </summary>
+    internal async Task<StandaloneInstallmentPlan> ResolveStandaloneAsync(
+        CreateStandaloneInstallmentRequest request,
+        CancellationToken cancellationToken)
+    {
+        InstallmentCommandValidator.ValidateSchedule(request.TotalAmount, request.Periods, request.PurchaseDate);
+        if (!request.CardId.HasValue)
+            throw SemanticError("請選擇信用卡");
+
+        var card = await _db.CreditCards.FirstOrDefaultAsync(
+            item => item.Id == request.CardId.Value,
+            cancellationToken);
+        if (card is null)
+            throw NotFoundError("信用卡不存在");
+
+        var category = await ResolveInstallmentCategoryAsync(request.CategoryId, cancellationToken);
+        if (request.TransactionId.HasValue && !await _db.Transactions.AnyAsync(
+                item => item.Id == request.TransactionId.Value,
+                cancellationToken))
+        {
+            throw NotFoundError("關聯交易不存在");
+        }
+        return new StandaloneInstallmentPlan(request, card, category);
+    }
+
+    /// <summary>
+    /// 在呼叫端已開啟的資料庫交易內新增單獨刷卡與完整期款；不開啟、不提交交易，也不寫收據。
+    /// </summary>
+    internal async Task<Installment> WriteStandaloneAsync(StandaloneInstallmentPlan plan, CancellationToken cancellationToken)
+    {
+        var request = plan.Request;
+        var installment = new Installment
+        {
+            TransactionId = request.TransactionId,
+            CardId = plan.Card.Id,
+            TotalAmount = request.TotalAmount,
+            Periods = request.Periods,
+            PerPeriod = InstallmentScheduleCalculator.CalculateAmounts(request.TotalAmount, request.Periods)[0],
+            PurchaseDate = request.PurchaseDate,
+            Description = request.Description,
+            CategoryId = plan.Category?.Id,
+            CreatedAt = DateTime.UtcNow,
+        };
+        _db.Installments.Add(installment);
+        await _db.SaveChangesAsync(cancellationToken);
+
+        _db.InstallmentPayments.AddRange(BuildPayments(installment, plan.Card));
+        await _db.SaveChangesAsync(cancellationToken);
+        return installment;
     }
 
     /// <summary>Updates an unpaid installment schedule atomically and preserves paid periods.</summary>
@@ -707,3 +729,6 @@ public sealed class InstallmentCommandService
             "Idempotent financial result is no longer available",
             "result_unavailable");
 }
+
+/// <summary>已驗證並解析參照的單獨刷卡內容。</summary>
+internal sealed record StandaloneInstallmentPlan(CreateStandaloneInstallmentRequest Request, CreditCard Card, Category? Category);

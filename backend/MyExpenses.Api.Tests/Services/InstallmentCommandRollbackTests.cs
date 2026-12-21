@@ -159,6 +159,81 @@ public class InstallmentCommandRollbackTests
         Assert.Equal(0, await db.IdempotencyRecords.CountAsync());
     }
 
+    /// <summary>
+    /// 驗證 keyed 一般新增在交易或收據寫入後失敗都整筆回復，且同鍵同內容可重試成功；
+    /// 保護抽出共用寫入核心前後的行為一致。
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CreateKeyedTransaction_RollsBackAtEveryWriteBoundaryAndRetriesSameKey(int failAfterSaveNumber)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new FailingAppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var fixtures = await SeedAsync(db);
+        var service = new TransactionCommandService(db, new TimeZoneService(Microsoft.Extensions.Options.Options.Create(new TimeZoneOptions())));
+        var request = new CreateTransactionRequest
+        {
+            Type = TransactionType.Expense,
+            Amount = 390m,
+            Date = new DateOnly(2026, 6, 20),
+            Description = "keyed rollback",
+            CategoryId = fixtures.CategoryId,
+        };
+        var key = Guid.NewGuid().ToString();
+        db.FailAfterSaveNumber(failAfterSaveNumber);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateAsync(request, key));
+
+        db.DisableFailure();
+        db.ChangeTracker.Clear();
+        Assert.Equal(0, await db.Transactions.IgnoreQueryFilters().CountAsync());
+        Assert.Equal(0, await db.IdempotencyRecords.CountAsync());
+        var retried = await service.CreateAsync(request, key);
+        var replayed = await service.CreateAsync(request, key);
+        Assert.False(retried.Replayed);
+        Assert.True(replayed.Replayed);
+        Assert.Equal(retried.Transaction.Id, replayed.Transaction.Id);
+        Assert.Equal(1, await db.Transactions.CountAsync());
+        Assert.Equal(1, await db.IdempotencyRecords.CountAsync());
+    }
+
+    /// <summary>驗證單獨刷卡在分期、期款或收據寫入後失敗都整筆回復，不留下部分期款。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task CreateStandaloneInstallment_RollsBackAtEveryWriteBoundary(int failAfterSaveNumber)
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new FailingAppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var fixtures = await SeedAsync(db);
+        var service = new InstallmentCommandService(db, new TimeZoneService(Microsoft.Extensions.Options.Options.Create(new TimeZoneOptions())));
+        db.FailAfterSaveNumber(failAfterSaveNumber);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateStandaloneInstallmentAsync(
+            new CreateStandaloneInstallmentRequest
+            {
+                CardId = fixtures.CardId,
+                TotalAmount = 149m,
+                Periods = 1,
+                PurchaseDate = new DateOnly(2026, 6, 20),
+                Description = "boundary rollback",
+                CategoryId = fixtures.CategoryId,
+            },
+            Guid.NewGuid().ToString()));
+
+        db.DisableFailure();
+        db.ChangeTracker.Clear();
+        Assert.Equal(0, await db.Installments.CountAsync());
+        Assert.Equal(0, await db.InstallmentPayments.CountAsync());
+        Assert.Equal(0, await db.IdempotencyRecords.CountAsync());
+    }
+
     /// <summary>Verifies an unpaid installment schedule can be replaced atomically.</summary>
     [Fact]
     public async Task UpdateInstallmentSchedule_ReplacesCompleteUnpaidSchedule()

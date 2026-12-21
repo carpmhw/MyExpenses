@@ -71,6 +71,9 @@ def _default_api_response(route: Route) -> None:
     if path.endswith("/transaction-templates") and request.method == "GET":
         route_json(route, [])
         return
+    if path.endswith("/recurring-transactions/pending"):
+        route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 1})
+        return
     if path.endswith("/installments/unpaid-groups"):
         route_json(route, {"items": [], "groupCount": 0, "paymentCount": 0, "totalAmount": 0, "recentThrough": "2027-01-31", "recentAmount": 0})
         return

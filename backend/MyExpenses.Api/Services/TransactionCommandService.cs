@@ -103,15 +103,7 @@ public sealed class TransactionCommandService
                 await LoadReceiptTransactionAsync(existing, cancellationToken),
                 true);
 
-        var category = await ResolveKeyedCategoryAsync(request, cancellationToken);
-        var paymentMethod = await ResolveKeyedPaymentMethodAsync(request, cancellationToken);
-        if (paymentMethod?.SystemCode == "credit-card")
-            throw SemanticError("信用卡消費請使用獨立信用卡交易流程");
-        if (category.Type == CategoryType.Income && request.Type != TransactionType.Income
-            || category.Type == CategoryType.Expense && request.Type != TransactionType.Expense)
-        {
-            throw SemanticError("交易類型與分類不相容");
-        }
+        var plan = await ResolveKeyedAsync(request, cancellationToken);
 
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -125,18 +117,7 @@ public sealed class TransactionCommandService
                     true);
             }
 
-            var created = new Transaction
-            {
-                Type = request.Type!.Value,
-                Amount = request.Amount,
-                Date = request.Date!.Value,
-                Description = request.Description.Trim(),
-                Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
-                CategoryId = category.Id,
-                PaymentMethodId = paymentMethod?.Id,
-            };
-            _db.Transactions.Add(created);
-            await _db.SaveChangesAsync(cancellationToken);
+            var created = await WriteKeyedAsync(plan, cancellationToken);
 
             _db.IdempotencyRecords.Add(new IdempotencyRecord
             {
@@ -167,8 +148,48 @@ public sealed class TransactionCommandService
         }
     }
 
+    /// <summary>
+    /// 解析 keyed 一般交易的分類與支付方式並檢查相容性，不寫入；呼叫前須先通過 <see cref="ValidateKeyedEnvelope"/>。
+    /// 與 <see cref="WriteKeyedAsync"/> 一起構成可參與呼叫端資料庫交易的寫入核心，週期確認共用同一套規則。
+    /// </summary>
+    internal async Task<KeyedTransactionPlan> ResolveKeyedAsync(CreateTransactionRequest request, CancellationToken cancellationToken)
+    {
+        var category = await ResolveKeyedCategoryAsync(request, cancellationToken);
+        var paymentMethod = await ResolveKeyedPaymentMethodAsync(request, cancellationToken);
+        if (paymentMethod?.SystemCode == "credit-card")
+            throw SemanticError("信用卡消費請使用獨立信用卡交易流程");
+        if (category.Type == CategoryType.Income && request.Type != TransactionType.Income
+            || category.Type == CategoryType.Expense && request.Type != TransactionType.Expense)
+        {
+            throw SemanticError("交易類型與分類不相容");
+        }
+        return new KeyedTransactionPlan(request, category, paymentMethod);
+    }
+
+    /// <summary>
+    /// 在呼叫端已開啟的資料庫交易內新增一般交易；不開啟、不提交交易，也不寫收據，
+    /// 讓呼叫端把收據與其他紀錄放進同一個原子單位。
+    /// </summary>
+    internal async Task<Transaction> WriteKeyedAsync(KeyedTransactionPlan plan, CancellationToken cancellationToken)
+    {
+        var request = plan.Request;
+        var created = new Transaction
+        {
+            Type = request.Type!.Value,
+            Amount = request.Amount,
+            Date = request.Date!.Value,
+            Description = request.Description.Trim(),
+            Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
+            CategoryId = plan.Category.Id,
+            PaymentMethodId = plan.PaymentMethod?.Id,
+        };
+        _db.Transactions.Add(created);
+        await _db.SaveChangesAsync(cancellationToken);
+        return created;
+    }
+
     /// <summary>驗證 keyed 命令需要固定日期、分類與交易型別；支付方式可留空，與瀏覽器表單一致。</summary>
-    private static void ValidateKeyedEnvelope(CreateTransactionRequest request)
+    internal static void ValidateKeyedEnvelope(CreateTransactionRequest request)
     {
         if (!request.Date.HasValue)
             throw ValidationError("Idempotent transaction requires an explicit date");
@@ -369,6 +390,9 @@ public sealed class TransactionCommandService
     private static FinancialCommandException ConflictError(string detail)
         => new((int)HttpStatusCode.Conflict, "Financial command conflict", detail);
 }
+
+/// <summary>已驗證並解析參照的 keyed 一般交易內容。</summary>
+internal sealed record KeyedTransactionPlan(CreateTransactionRequest Request, Category Category, PaymentMethod? PaymentMethod);
 
 /// <summary>描述普通交易命令的 canonical 結果與是否為冪等重播。</summary>
 public sealed record TransactionCommandResult(Transaction Transaction, bool Replayed);
