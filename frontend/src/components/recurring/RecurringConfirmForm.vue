@@ -16,11 +16,10 @@ const props = withDefaults(defineProps<{
   submitting?: boolean
   serverErrors?: Record<string, string[]>
   /** 結果不明時改為「以相同內容重試」，並鎖住欄位避免改動後被當成新命令。 */
-  retrying?: boolean
+  retryDraft?: RecurringConfirmRequest
 }>(), {
   submitting: false,
   serverErrors: () => ({}),
-  retrying: false,
 })
 
 const emit = defineEmits<{
@@ -28,12 +27,12 @@ const emit = defineEmits<{
   cancel: []
 }>()
 
-const form = reactive(createConfirmDraft(props.item))
+const form = reactive(props.retryDraft ? { ...props.retryDraft } : createConfirmDraft(props.item))
 const amountText = ref(String(form.amount))
 const submitted = ref(false)
 const isCard = computed(() => props.item.kind === 'CreditCard')
 const options = computed(() => recurringReferenceOptions(props.item.kind, props))
-const locked = computed(() => props.submitting || props.retrying)
+const locked = computed(() => props.submitting || Boolean(props.retryDraft))
 
 /** 失效參照已在草稿中清空：一般收支須重選類別、刷卡須重選卡片才可送出。 */
 const clientErrors = computed(() => {
@@ -64,10 +63,15 @@ function toId(value: string): number | null {
   return value ? Number(value) : null
 }
 
-/** 通過前端檢查才送出；草稿只套用這一次，不會改變規則。 */
+/** 重試交由伺服器先核對收據，不以最新選項重建已送出的命令。 */
 function handleSubmit(): void {
+  if (props.submitting) return
+  if (props.retryDraft) {
+    emit('submit', props.retryDraft)
+    return
+  }
   submitted.value = true
-  if (props.submitting || !props.referencesReady || Object.keys(clientErrors.value).length > 0) return
+  if (!props.referencesReady || Object.keys(clientErrors.value).length > 0) return
   emit('submit', {
     ...form,
     amount: Number(amountText.value),
@@ -82,7 +86,7 @@ function handleSubmit(): void {
 <template>
   <form class="space-y-4" novalidate @submit.prevent="handleSubmit">
     <p class="text-sm text-text-secondary">
-      {{ formatDateOnly(item.dueDate) }} 到期。修改金額或日期只套用這一次，不會改變之後的規則。
+      {{ formatDateOnly(item.dueDate) }} 到期。{{ retryDraft ? '以下是原送出內容，重試時無法修改。' : '修改金額或日期只套用這一次，不會改變之後的規則。' }}
     </p>
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div>
@@ -140,8 +144,8 @@ function handleSubmit(): void {
     </div>
 
     <div class="flex justify-end gap-3 pt-2">
-      <Button type="button" variant="ghost" :disabled="submitting" @click="emit('cancel')">取消</Button>
-      <Button type="submit" :loading="submitting" :disabled="!referencesReady">{{ retrying ? '以相同內容重試' : '確認入帳' }}</Button>
+      <Button type="button" variant="ghost" :disabled="submitting" @click="emit('cancel')">{{ retryDraft ? '暫時關閉' : '取消' }}</Button>
+      <Button type="submit" :loading="submitting" :disabled="!retryDraft && !referencesReady">{{ retryDraft ? '以相同內容重試' : '確認入帳' }}</Button>
     </div>
   </form>
 </template>

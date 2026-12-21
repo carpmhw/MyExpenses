@@ -22,11 +22,13 @@ def pending_item(due_date: str, description: str) -> dict[str, Any]:
 
 
 def install_recurring_api(page: Page) -> dict[str, Any]:
-    """有狀態的假 API：待辦在確認或略過後移除，並記錄每一次寫入（含冪等鍵）；可指定下一次確認以網路中斷失敗。"""
+    """區分提交前斷線與提交後遺失回應，讓瀏覽器能從待辦及紀錄核對回放結果。"""
     state: dict[str, Any] = {
         "pending": [pending_item("2026-01-15", "影音"), pending_item("2026-02-15", "影音"), pending_item("2026-03-15", "影音")],
-        "confirms": [], "skips": [], "fail_next_confirm": False,
+        "confirms": [], "skips": [], "fail_next_confirm": False, "lose_next_response": False,
     }
+    receipts: dict[str, dict[str, Any]] = {}
+    history: list[dict[str, Any]] = []
 
     def rule() -> dict[str, Any]:
         """唯一的訂閱規則；待辦筆數依目前狀態計算，規則金額不受當次修改影響。"""
@@ -40,25 +42,42 @@ def install_recurring_api(page: Page) -> dict[str, Any]:
         }
 
     def handle(route: Route) -> None:
-        """依路徑回應規則、待辦、紀錄與確認／略過命令。"""
+        """相同鍵回放原收據，讓重試不會新增第二筆入帳紀錄。"""
         request = route.request
         url = urlparse(request.url)
         path = url.path
         command = re.search(r"/recurring-transactions/1/occurrences/([\d-]+)/(confirm|skip)$", path)
         if command and request.method == "POST":
             due_date, action = command.groups()
-            if action == "confirm" and state["fail_next_confirm"]:
-                state["fail_next_confirm"] = False
-                state["confirms"].append({"body": request.post_data_json, "key": request.headers.get("idempotency-key"), "failed": True})
-                route.abort("failed")
-                return
             if action == "confirm":
-                state["confirms"].append({"body": request.post_data_json, "key": request.headers.get("idempotency-key"), "failed": False})
+                key = request.headers["idempotency-key"]
+                body = request.post_data_json
+                state["confirms"].append({
+                    "dueDate": due_date, "body": body, "key": key,
+                    "failed": state["fail_next_confirm"] or state["lose_next_response"],
+                })
+                if state["fail_next_confirm"]:
+                    state["fail_next_confirm"] = False
+                    route.abort("failed")
+                    return
+                if key in receipts:
+                    route_json(route, {**receipts[key], "replayed": True})
+                    return
+                result = {"ruleId": 1, "dueDate": due_date, "status": "Confirmed",
+                          "transactionId": 100 + len(receipts), "installmentId": None, "replayed": False}
+                receipts[key] = result
+                history.append({**result, "description": body["description"], "sourceAvailable": True,
+                                "processedAtUtc": "2026-12-21T00:00:00Z"})
             else:
                 state["skips"].append(due_date)
+                result = {"ruleId": 1, "dueDate": due_date, "status": "Skipped",
+                          "transactionId": None, "installmentId": None, "replayed": False}
             state["pending"] = [item for item in state["pending"] if item["dueDate"] != due_date]
-            route_json(route, {"ruleId": 1, "dueDate": due_date, "status": "Confirmed" if action == "confirm" else "Skipped",
-                               "transactionId": 100 if action == "confirm" else None, "installmentId": None, "replayed": False})
+            if action == "confirm" and state["lose_next_response"]:
+                state["lose_next_response"] = False
+                route.abort("failed")
+                return
+            route_json(route, result)
             return
         if path.endswith("/recurring-transactions/pending"):
             query = parse_qs(url.query)
@@ -67,7 +86,7 @@ def install_recurring_api(page: Page) -> dict[str, Any]:
             route_json(route, {"items": items, "total": len(state["pending"]), "page": page_number, "pageSize": size})
             return
         if path.endswith("/recurring-transactions/history"):
-            route_json(route, {"items": [], "total": 0, "page": 1, "pageSize": 20})
+            route_json(route, {"items": history, "total": len(history), "page": 1, "pageSize": 20})
             return
         if path.endswith("/recurring-transactions"):
             route_json(route, [rule()])
@@ -88,6 +107,81 @@ def install_recurring_api(page: Page) -> dict[str, Any]:
     return state
 
 
+def test_skip_last_occurrence_returns_to_operable_first_page(mocked_page: Page) -> None:
+    """略過第 21 筆後自動回到有 20 筆的第一頁，並可直接處理下一筆。"""
+    state = install_recurring_api(mocked_page)
+    state["pending"] = [pending_item(f"2026-01-{day:02d}", "影音") for day in range(1, 22)]
+    mocked_page.goto("/recurring")
+    pending = mocked_page.get_by_role("region", name=re.compile("^待確認"))
+    expect(pending).to_contain_text("共 21 筆")
+    pending.get_by_role("button", name="下一頁").click()
+    pending.get_by_role("button", name="略過 影音 2026-01-21").click()
+    mocked_page.get_by_role("alertdialog").get_by_role("button", name="略過").click()
+
+    expect(pending).to_contain_text("共 20 筆")
+    expect(pending.get_by_role("button", name=re.compile("^確認 影音 "))).to_have_count(20)
+    pending.get_by_role("button", name="略過 影音 2026-01-01").click()
+    mocked_page.get_by_role("alertdialog").get_by_role("button", name="略過").click()
+    expect(pending).to_contain_text("共 19 筆")
+    assert state["skips"] == ["2026-01-21", "2026-01-01"]
+
+
+def test_lost_response_can_replay_after_pending_empties(mocked_page: Page) -> None:
+    """已入帳但回應遺失時，待辦清空後仍須由使用者手動以原鍵及原內容核對。"""
+    state = install_recurring_api(mocked_page)
+    state["pending"] = [pending_item("2026-01-15", "影音")]
+    state["lose_next_response"] = True
+    mocked_page.goto("/recurring")
+    pending = mocked_page.get_by_role("region", name=re.compile("^待確認"))
+    expect(pending).to_contain_text("共 1 筆")
+    pending.get_by_role("button", name="確認 影音 2026-01-15").click()
+    dialog = mocked_page.get_by_role("dialog", name="確認「影音」")
+    dialog.get_by_label("金額").fill("135")
+    dialog.get_by_label("入帳日期").fill("2026-01-18")
+    dialog.get_by_role("button", name="確認入帳").click()
+    expect(dialog.get_by_role("alert")).to_contain_text("無法確認是否已入帳")
+    close = dialog.get_by_role("button", name="暫時關閉")
+    expect(close).to_be_visible()
+    close.click()
+    expect(dialog).to_be_hidden()
+    expect(pending).to_contain_text("共 0 筆")
+    expect(pending).to_contain_text("目前沒有待確認的項目")
+    history = mocked_page.get_by_role("region", name="最近處理紀錄")
+    expect(history.get_by_text("已確認", exact=True)).to_have_count(1)
+
+    unresolved = mocked_page.get_by_role("region", name="入帳結果待確認")
+    for action in ("Escape", "背景", "圖示"):
+        unresolved.get_by_role("button", name="核對 影音 2026-01-15").click()
+        expect(dialog).to_be_visible()
+        if action == "Escape":
+            mocked_page.keyboard.press("Escape")
+        elif action == "背景":
+            mocked_page.mouse.click(5, 5)
+        else:
+            dialog.get_by_role("button", name="關閉", exact=True).click()
+        expect(dialog).to_be_hidden()
+        assert len(state["confirms"]) == 1
+    unresolved.get_by_role("button", name="核對 影音 2026-01-15").click()
+    expect(dialog.get_by_label("金額")).to_have_value("135")
+    expect(dialog.get_by_label("金額")).to_be_disabled()
+    expect(dialog.get_by_label("入帳日期")).to_have_value("2026-01-18")
+    expect(dialog.get_by_label("入帳日期")).to_be_disabled()
+    assert len(state["confirms"]) == 1
+    first = state["confirms"][0]
+    assert first["key"] and first["dueDate"] == "2026-01-15"
+    assert first["body"] == {
+        "amount": 135, "date": "2026-01-18", "description": "影音", "categoryId": 1,
+        "paymentMethodId": 11, "cardId": None, "notes": "家庭方案",
+    }
+    with mocked_page.expect_response("**/api/recurring-transactions/history*"):
+        dialog.get_by_role("button", name="以相同內容重試").click()
+    expect(dialog).to_be_hidden()
+    expect(unresolved).to_be_hidden()
+    assert state["confirms"] == [first, {**first, "failed": False}]
+    expect(pending).to_contain_text("共 0 筆")
+    expect(history.get_by_text("已確認", exact=True)).to_have_count(1)
+
+
 def test_pending_occurrences_cancel_skip_edit_retry_and_count(mocked_page: Page) -> None:
     """首頁入口到逐期處理：取消不寫入、略過不記帳、修改當次後網路中斷以同鍵重試，成功後首頁筆數更新。"""
     state = install_recurring_api(mocked_page)
@@ -96,7 +190,7 @@ def test_pending_occurrences_cancel_skip_edit_retry_and_count(mocked_page: Page)
     expect(card).to_contain_text("固定收支待確認 3 筆")
     card.get_by_role("link", name="前往處理").click()
     expect(mocked_page).to_have_url(re.compile(r"/recurring$"))
-    pending = mocked_page.get_by_role("region", name=re.compile("待確認"))
+    pending = mocked_page.get_by_role("region", name=re.compile("^待確認"))
     expect(pending).to_contain_text("共 3 筆")
 
     # 取消：修改到一半關閉，該期仍待處理，沒有任何寫入。
@@ -156,7 +250,7 @@ def test_confirm_failure_keeps_occurrence_pending(mocked_page: Page) -> None:
 
     mocked_page.route("**/api/recurring-transactions/1/occurrences/**", reject_once)
     mocked_page.goto("/recurring")
-    pending = mocked_page.get_by_role("region", name=re.compile("待確認"))
+    pending = mocked_page.get_by_role("region", name=re.compile("^待確認"))
     pending.get_by_role("button", name="確認 影音 2026-03-15").click()
     dialog = mocked_page.get_by_role("dialog", name="確認「影音」")
     dialog.get_by_role("button", name="確認入帳").click()

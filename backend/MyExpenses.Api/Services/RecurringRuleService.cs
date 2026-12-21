@@ -19,11 +19,9 @@ public sealed class RecurringRuleValidationException(IDictionary<string, string[
 /// </summary>
 public sealed class RecurringRuleService(AppDbContext db, TimeZoneService timeZone, TimeProvider timeProvider)
 {
-    private const int MaxIntervalCount = 120;
+    private const int MaxIntervalCount = RecurringScheduleCalculator.MaxIntervalCount;
     private const int MaxDescriptionLength = 500;
     private const int MaxNotesLength = 1000;
-    // 下一次日期最多往後找的範圍；暫停中的規則全部被排除時以此結束列舉。
-    private const int NextDueSearchYears = 20;
 
     /// <summary>列出全部規則：訂閱在前，再依描述與 ID 穩定排序。</summary>
     public async Task<IReadOnlyList<RecurringRuleResponse>> ListAsync(CancellationToken cancellationToken = default)
@@ -80,7 +78,8 @@ public sealed class RecurringRuleService(AppDbContext db, TimeZoneService timeZo
 
     /// <summary>
     /// 修改金額與描述，隔天生效：今天及以前的到期項目沿用舊版本。同日多次修改只取代尚未生效的版本，
-    /// 不累積多個未來版本。已終止或已過截止日的規則不可修改。
+    /// 同一交易內先刪後增以避開生效日唯一限制，取消或失敗時連同更新時間一起回復。
+    /// 已終止或已過截止日的規則不可修改。
     /// </summary>
     public async Task<RecurringRuleResponse?> ChangeAsync(int id, RecurringRuleChangeRequest request, CancellationToken cancellationToken = default)
     {
@@ -91,6 +90,7 @@ public sealed class RecurringRuleService(AppDbContext db, TimeZoneService timeZo
         else if (description.Length > MaxDescriptionLength) errors["description"] = [$"描述最多 {MaxDescriptionLength} 字"];
         if (errors.Count > 0) throw new RecurringRuleValidationException(errors);
 
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var rule = await db.RecurringRules.Include(item => item.Versions).SingleOrDefaultAsync(item => item.Id == id, cancellationToken);
         if (rule is null) return null;
         var today = timeZone.GetLocalDate();
@@ -100,6 +100,7 @@ public sealed class RecurringRuleService(AppDbContext db, TimeZoneService timeZo
         db.RecurringRuleVersions.Add(new RecurringRuleVersion { RuleId = rule.Id, EffectiveFrom = today.AddDays(1), Amount = request.Amount!.Value, Description = description });
         rule.UpdatedAt = timeProvider.GetUtcNow().UtcDateTime;
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return await GetAsync(id, cancellationToken);
     }
 
@@ -233,7 +234,9 @@ public sealed class RecurringRuleService(AppDbContext db, TimeZoneService timeZo
     /// <summary>今天之後第一個有效日期；暫停中、已終止或已過截止日則為 null。</summary>
     private static DateOnly? NextDueDate(RecurringCadence cadence, IReadOnlyList<RecurringPause> pauses, DateOnly? terminatedOn, DateOnly today)
     {
-        foreach (var date in RecurringScheduleCalculator.DueDates(cadence, pauses, terminatedOn, today.AddDays(1), today.AddYears(NextDueSearchYears)))
+        if (today == DateOnly.MaxValue || terminatedOn is not null || pauses.Any(pause => pause.ResumedOn is null))
+            return null;
+        foreach (var date in RecurringScheduleCalculator.DueDates(cadence, pauses, terminatedOn, today.AddDays(1), DateOnly.MaxValue))
             return date;
         return null;
     }

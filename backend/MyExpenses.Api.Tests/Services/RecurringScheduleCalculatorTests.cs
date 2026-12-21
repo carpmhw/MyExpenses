@@ -77,13 +77,37 @@ public sealed class RecurringScheduleCalculatorTests
         Assert.Equal([D("2026-01-01"), D("2026-01-08")], Due(cadence, "2026-01-01", "2026-03-31", terminatedOn: "2026-01-08"));
     }
 
+    [Theory]
+    [InlineData(RecurringIntervalUnit.Week, 1, "2026-03-17")]
+    [InlineData(RecurringIntervalUnit.Week, 120, "2028-06-27")]
+    [InlineData(RecurringIntervalUnit.Month, 1, "2026-04-10")]
+    [InlineData(RecurringIntervalUnit.Month, 120, "2036-03-10")]
+    public void IntervalBounds_IncludeNextDateAtCutoff(RecurringIntervalUnit unit, int every, string next)
+    {
+        var cadence = new RecurringCadence(D("2026-03-10"), unit, every, D(next));
+        Assert.Equal([D(next)], Due(cadence, "2026-03-11", "2040-01-01"));
+    }
+
+    [Theory]
+    [InlineData(RecurringIntervalUnit.Week, "9999-12-24")]
+    [InlineData(RecurringIntervalUnit.Month, "9999-10-31")]
+    public void LastRepresentableDate_IsIncludedWithoutOverflow(RecurringIntervalUnit unit, string start)
+    {
+        var cadence = new RecurringCadence(D(start), unit, 1, null);
+        Assert.Equal([DateOnly.MaxValue], Due(cadence, "9999-12-25", "9999-12-31"));
+        Assert.Empty(Due(cadence with { Every = 120 }, "9999-12-25", "9999-12-31"));
+    }
+
     /// <summary>不合法的節奏在計算端即拒絕，避免無限列舉。</summary>
     [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void NonPositiveInterval_Throws(int every)
+    [InlineData(RecurringIntervalUnit.Month, 0)]
+    [InlineData(RecurringIntervalUnit.Month, -1)]
+    [InlineData(RecurringIntervalUnit.Month, 121)]
+    [InlineData(RecurringIntervalUnit.Week, 0)]
+    [InlineData(RecurringIntervalUnit.Week, 121)]
+    public void InvalidInterval_Throws(RecurringIntervalUnit unit, int every)
     {
-        var cadence = new RecurringCadence(D("2026-01-01"), RecurringIntervalUnit.Month, every, null);
+        var cadence = new RecurringCadence(D("2026-01-01"), unit, every, null);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => Due(cadence, "2026-01-01", "2026-12-31"));
     }

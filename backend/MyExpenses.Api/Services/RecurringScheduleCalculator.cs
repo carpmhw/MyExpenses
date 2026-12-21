@@ -14,7 +14,9 @@ public sealed record RecurringPause(DateOnly PausedOn, DateOnly? ResumedOn);
 /// </summary>
 public static class RecurringScheduleCalculator
 {
-    /// <summary>列出 [from, to] 內的有效到期日，已排除截止日之後、終止日之後與暫停區間。</summary>
+    internal const int MaxIntervalCount = 120;
+
+    /// <summary>先以區間兩端定位候選期，再比對實際到期日，避免從起日逐期掃描或加到日期上界之外。</summary>
     public static IEnumerable<DateOnly> DueDates(
         RecurringCadence cadence,
         IReadOnlyList<RecurringPause> pauses,
@@ -23,8 +25,12 @@ public static class RecurringScheduleCalculator
         DateOnly to)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(cadence.Every, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(cadence.Every, MaxIntervalCount);
         var last = Min(to, Min(cadence.EndDate, terminatedOn));
-        for (var index = 0; ; index++)
+        if (last < cadence.StartDate || last < from) yield break;
+
+        var lastIndex = PeriodIndex(cadence, last);
+        for (var index = Math.Max(0, PeriodIndex(cadence, from)); index <= lastIndex; index++)
         {
             var date = NthDate(cadence, index);
             if (date > last) yield break;
@@ -32,6 +38,12 @@ public static class RecurringScheduleCalculator
                 yield return date;
         }
     }
+
+    /// <summary>以原錨點所在週期為零；月差僅定位月份，當月是否已到期仍由錨點日決定。</summary>
+    private static int PeriodIndex(RecurringCadence cadence, DateOnly date)
+        => cadence.Unit == RecurringIntervalUnit.Week
+            ? (date.DayNumber - cadence.StartDate.DayNumber) / (7 * cadence.Every)
+            : ((date.Year - cadence.StartDate.Year) * 12 + date.Month - cadence.StartDate.Month) / cadence.Every;
 
     /// <summary>第 index 期（從 0 起算）的原始到期日，未套用截止、暫停或終止。</summary>
     public static DateOnly NthDate(RecurringCadence cadence, int index)

@@ -86,6 +86,69 @@ public sealed class RecurringRuleApiTests
         Assert.Equal(JsonValueKind.Null, current.GetProperty("scheduledChange").ValueKind);
     }
 
+    /// <summary>替換唯一的未開始版本或同日已排定版本時，中斷不得留下部分變更。</summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Change_InterruptedReplacementPreservesRuleAndAllowsRetry(bool futureStart, bool cancel)
+    {
+        await using var test = await RecurringTestApp.CreateAsync(Noon);
+        const string path = "/api/recurring-transactions";
+        var id = await test.CreateRuleAsync(Monthly(futureStart ? "2026-04-10" : "2026-02-10"));
+        if (!futureStart)
+        {
+            (await test.Owner.PostAsync($"{path}/{id}/occurrences/2026-02-10/skip", null)).EnsureSuccessStatusCode();
+            (await test.Owner.PutAsJsonAsync($"{path}/{id}", new { amount = 120m, description = "第一次" })).EnsureSuccessStatusCode();
+        }
+        var snapshot = await test.SnapshotAsync();
+        var list = await test.Owner.GetStringAsync(path);
+        var pending = await test.Owner.GetStringAsync($"{path}/pending");
+        var history = await test.Owner.GetStringAsync($"{path}/history");
+        test.Clock.Set(Noon.AddHours(1));
+        using var cancellation = new CancellationTokenSource();
+        await using (var db = RecurringTestApp.CreateDb(test.Connection))
+        {
+            var service = new RecurringRuleService(db, test.App.Services.GetRequiredService<TimeZoneService>(), test.Clock);
+            if (cancel)
+            {
+                db.SavedChanges += (_, _) => cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    service.ChangeAsync(id, new(130m, "替換"), cancellation.Token));
+            }
+            else
+            {
+                await db.Database.ExecuteSqlRawAsync("""
+                    CREATE TEMP TRIGGER reject_version BEFORE INSERT ON RecurringRuleVersions
+                    BEGIN SELECT RAISE(ABORT, 'reject version'); END;
+                    """);
+                var error = await Assert.ThrowsAsync<DbUpdateException>(() => service.ChangeAsync(id, new(130m, "替換")));
+                Assert.Contains("reject version", error.InnerException!.Message);
+                await db.Database.ExecuteSqlRawAsync("DROP TRIGGER reject_version");
+            }
+        }
+
+        Assert.Equal(snapshot, await test.SnapshotAsync());
+        Assert.Equal(list, await test.Owner.GetStringAsync(path));
+        Assert.Equal(pending, await test.Owner.GetStringAsync($"{path}/pending"));
+        var retry = await test.Owner.PutAsJsonAsync($"{path}/{id}", new { amount = 130m, description = "替換" });
+        retry.EnsureSuccessStatusCode();
+        await using var check = RecurringTestApp.CreateDb(test.Connection);
+        var rule = await check.RecurringRules.Include(item => item.Versions).SingleAsync();
+        Assert.Equal(Noon.AddHours(1).UtcDateTime, rule.UpdatedAt);
+        var replacement = Assert.Single(rule.Versions, item => item.EffectiveFrom > new DateOnly(2026, 3, 10));
+        Assert.Equal((new DateOnly(2026, 3, 11), 130m, "替換"),
+            (replacement.EffectiveFrom, replacement.Amount, replacement.Description));
+        test.Clock.Set(Noon.AddDays(1));
+        Assert.Equal(pending, await test.Owner.GetStringAsync($"{path}/pending"));
+        test.Clock.Set(Noon.AddMonths(1));
+        var items = await test.PendingAsync();
+        Assert.Equal(futureStart ? new[] { 130m } : [100m, 130m], items.Select(item => item.GetProperty("amount").GetDecimal()));
+        Assert.Equal("2026-04-10", items[^1].GetProperty("dueDate").GetString());
+        Assert.Equal(history, await test.Owner.GetStringAsync($"{path}/history"));
+    }
+
     /// <summary>暫停保留當日，暫停期間不補列；恢復後依原錨點從隔天繼續。</summary>
     [Fact]
     public async Task PauseAndResume_KeepTodayAndSkipTheGap()
@@ -121,6 +184,7 @@ public sealed class RecurringRuleApiTests
         test.Clock.Set(Noon.AddDays(30));
 
         Assert.Equal("Terminated", terminated.GetProperty("status").GetString());
+        Assert.Equal(JsonValueKind.Null, terminated.GetProperty("nextDueDate").ValueKind);
         Assert.Equal(["2026-03-10"], (await test.PendingAsync()).Select(item => item.GetProperty("dueDate").GetString()));
         foreach (var (method, path) in new[] { ("PUT", ""), ("POST", "/pause"), ("POST", "/resume"), ("POST", "/terminate") })
         {
@@ -173,6 +237,71 @@ public sealed class RecurringRuleApiTests
         Assert.Equal("2025-12-31", body.GetProperty("firstPendingDate").GetString());
         Assert.Equal("2026-03-31", body.GetProperty("nextDueDate").GetString());
         Assert.Equal(0, await test.CountAsync<RecurringRule>());
+    }
+
+    [Theory]
+    [InlineData("Week", "2026-03-17", "2028-06-27")]
+    [InlineData("Month", "2026-04-10", "2036-03-10")]
+    public async Task IntervalBounds_ApplyToPreviewAndCreate(string unit, string next, string longest)
+    {
+        await using var test = await RecurringTestApp.CreateAsync(Noon);
+        const string path = "/api/recurring-transactions";
+        foreach (var (count, expected) in new (decimal, string?)[]
+                 { (0, null), (121, null), (1.5m, null), (1, next), (120, longest) })
+        {
+            var request = new
+            {
+                kind = "Expense", amount = 100m, description = "訂閱", categoryId = 1,
+                startDate = "2026-03-10", intervalUnit = unit, intervalCount = count,
+            };
+            var before = await test.SnapshotAsync();
+            var preview = await test.Owner.PostAsJsonAsync($"{path}/preview", request);
+            Assert.Equal(before, await test.SnapshotAsync());
+            var create = await test.Owner.PostAsJsonAsync(path, request);
+            if (expected is null)
+            {
+                Assert.Equal(HttpStatusCode.BadRequest, preview.StatusCode);
+                Assert.Equal(HttpStatusCode.BadRequest, create.StatusCode);
+                Assert.Equal(before, await test.SnapshotAsync());
+                continue;
+            }
+            Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+            Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+            foreach (var response in new[] { preview, create })
+                Assert.Equal(expected, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("nextDueDate").GetString());
+        }
+        Assert.Equal(2, await test.CountAsync<RecurringRule>());
+    }
+
+    [Theory]
+    [InlineData("2026-12-21", "2050-01-31", "2050-01-31", "2050-01-31", 0, 0)]
+    [InlineData("2026-12-21", "2026-01-31", "2026-02-28", null, 2, 2)]
+    [InlineData("2026-02-28", "2026-01-31", "2026-03-31", "2026-03-31", 2, 3)]
+    [InlineData("9999-12-30", "9999-10-31", null, "9999-12-31", 2, 3)]
+    [InlineData("9999-12-31", "9999-10-31", null, null, 3, 3)]
+    public async Task NextDueDate_AgreesAcrossPreviewDetailAndList(
+        string today, string start, string? end, string? next, int pending, int planned)
+    {
+        await using var test = await RecurringTestApp.CreateAsync(DateTimeOffset.Parse($"{today}T04:00:00Z"));
+        const string path = "/api/recurring-transactions";
+        var request = Monthly(start, end: end);
+        var preview = await test.Owner.PostAsJsonAsync($"{path}/preview", request);
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        var body = await preview.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(next, body.GetProperty("nextDueDate").GetString());
+        Assert.Equal(pending, body.GetProperty("pendingCount").GetInt32());
+        var id = await test.CreateRuleAsync(request);
+        var detail = await test.Owner.GetFromJsonAsync<JsonElement>($"{path}/{id}");
+        var listed = Assert.Single(await test.Owner.GetFromJsonAsync<List<JsonElement>>(path) ?? []);
+        foreach (var rule in new[] { detail, listed })
+        {
+            Assert.Equal(next, rule.GetProperty("nextDueDate").GetString());
+            Assert.Equal(pending, rule.GetProperty("pendingCount").GetInt32());
+            var estimate = rule.GetProperty("annualEstimate");
+            Assert.Equal(planned, estimate.GetProperty("plannedCount").GetInt32());
+            Assert.Equal(planned * 100m, estimate.GetProperty("plannedAmount").GetDecimal());
+        }
+        Assert.Equal(pending, (await test.PendingAsync()).Count);
     }
 
     /// <summary>每月一般支出規則。</summary>

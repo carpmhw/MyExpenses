@@ -6,6 +6,8 @@ import RecurringPage from '../../src/pages/recurring/index.vue'
 import { clearPrivacyMode, toggleAmountsHidden } from '../../src/composables/usePrivacyMode'
 import type { RecurringPendingItem, RecurringPendingPage, RecurringRule } from '../../src/types'
 import { formatMoney } from '../../src/utils/format'
+import { deferred } from '../support/deferred'
+import { useAuth } from '../../src/composables/useAuth'
 
 const food = { id: 1, name: '娛樂', type: 'Expense' as const, icon: '', color: '', sortOrder: 1 }
 const other = { id: 3, name: '串流', type: 'Expense' as const, icon: '', color: '', sortOrder: 2 }
@@ -170,6 +172,154 @@ describe('recurring transactions page', () => {
 
     expect(document.body.textContent).toContain('共 1 筆')
     wrapper.unmount()
+  })
+
+  it('暫時關閉後按原期別還原一般與刷卡命令，保留修改且不重複送出', async () => {
+    const { confirm } = mockApis([], [
+      pendingItem(), pendingItem({ dueDate: '2026-03-15' }),
+      pendingItem({ ruleId: 2, description: '刷卡', kind: 'CreditCard', cardId: 5, paymentMethodId: null, notes: null,
+        references: { category: 'Valid', paymentMethod: 'Unset', card: 'Valid' } }),
+    ])
+    vi.mocked(api.creditCards.all).mockResolvedValue([{ id: 5, bankName: '銀行', lastFourDigits: '1234', cardNetwork: null,
+      statementDay: 1, dueDay: 15, creditLimit: 1000, notes: null, createdAt: '', updatedAt: '' }])
+    const first = deferred<never>()
+    confirm.mockRejectedValue(new TypeError('offline')).mockReturnValueOnce(first.promise)
+    const { wrapper } = await mountPage()
+    const labels = ['影音 2026-02-15', '影音 2026-03-15', '刷卡 2026-02-15']
+    button(`確認 ${labels[0]}`).click()
+    await flush()
+    button('取消', top()).click()
+    await flush()
+    expect(confirm).not.toHaveBeenCalled()
+    for (const [index, label] of labels.entries()) {
+      button(`確認 ${label}`).click()
+      await flush()
+      fill('confirm-amount', String(201 + index))
+      fill('confirm-date', '2026-03-19')
+      fill('confirm-category', '3')
+      button('確認入帳', top()).click()
+      if (index === 0) {
+        button('確認入帳', top()).click()
+        await flush()
+        button('關閉', top()).click()
+        expect(confirm).toHaveBeenCalledTimes(1)
+        expect(top()).toBeTruthy()
+        first.reject(new TypeError('offline'))
+      }
+      await flush()
+      button('關閉', top()).click()
+      await flush()
+    }
+    expect(new Set(confirm.mock.calls.map(call => call[3])).size).toBe(3)
+    for (const [index, label] of labels.entries()) {
+      button(`確認 ${label}`).click()
+      await flush()
+      expect(top().querySelector('#confirm-amount')).toMatchObject({ value: String(201 + index), disabled: true })
+      expect(top().querySelector('#confirm-date')).toMatchObject({ value: '2026-03-19', disabled: true })
+      expect(top().querySelector('#confirm-category')).toMatchObject({ value: '3', disabled: true })
+      button('以相同內容重試', top()).click()
+      await flush()
+      expect(confirm.mock.calls[index + 3]).toEqual(confirm.mock.calls[index])
+      button('關閉', top()).click()
+      await flush()
+    }
+    wrapper.unmount()
+  })
+
+  it('待辦和參照查詢失敗仍可核對原命令；驗證拒絕後可修改', async () => {
+    const { confirm, pending } = mockApis([], [pendingItem()])
+    confirm.mockRejectedValueOnce(new TypeError('offline'))
+      .mockRejectedValueOnce(new ApiError({ status: 404, title: '類別不存在', detail: null }))
+    const { wrapper } = await mountPage()
+    button('確認 影音 2026-02-15').click()
+    await flush()
+    pending.mockRejectedValue(new TypeError('offline'))
+    fill('confirm-amount', '123')
+    button('確認入帳', top()).click()
+    await flush()
+    expect(top().textContent).toContain('離開')
+    button('暫時關閉', top()).click()
+    await flush()
+    expect(button('略過 影音 2026-02-15').disabled).toBe(true)
+    expect(pending).toHaveBeenCalledTimes(2)
+    vi.mocked(api.categories.all).mockRejectedValue(new TypeError('offline'))
+    button('核對 影音 2026-02-15').click()
+    await flush()
+    expect(api.categories.all).toHaveBeenCalledTimes(2)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    button('以相同內容重試', top()).click()
+    await flush()
+    expect(confirm.mock.calls[1]).toEqual(confirm.mock.calls[0])
+    expect(top().querySelector('#confirm-amount')).toMatchObject({ value: '123', disabled: false })
+    expect(wrapper.text()).not.toContain('入帳結果待確認')
+    wrapper.unmount()
+  })
+
+  it('原參照消失後仍可依序處理 5xx、衝突與已處理，唯有已處理清除', async () => {
+    const { confirm, pending, list } = mockApis([], [pendingItem()])
+    for (const code of ['server_error', 'occurrence_conflict', 'idempotency_conflict', 'occurrence_processed']) {
+      confirm.mockRejectedValueOnce(new ApiError({ status: code === 'server_error' ? 503 : 409, code, title: null, detail: null }))
+    }
+    const { wrapper, toast } = await mountPage()
+    pending.mockResolvedValue(page([]))
+    vi.mocked(api.categories.all).mockResolvedValue([])
+    button('確認 影音 2026-02-15').click()
+    await flush()
+    button('確認入帳', top()).click()
+    await flush()
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      button('暫時關閉', top()).click()
+      await flush()
+      expect(wrapper.text()).toContain('目前沒有待確認')
+      button('核對 影音 2026-02-15').click()
+      await flush()
+      expect(top().querySelector('#confirm-category')).toMatchObject({ value: '1' })
+      if (attempt === 3) expect(top().textContent).toContain('鍵衝突')
+      button('以相同內容重試', top()).click()
+      await flush()
+      expect(confirm.mock.calls[attempt]).toEqual(confirm.mock.calls[0])
+    }
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('已處理'))
+    expect(wrapper.text()).not.toContain('入帳結果待確認')
+    expect(top()).toBeUndefined()
+    expect(list).toHaveBeenCalledTimes(5)
+    expect(api.recurringTransactions.history).toHaveBeenCalledTimes(5)
+    wrapper.unmount()
+  })
+
+  it('未明命令遵守金額隱私，離頁與登出後清除且不寫入儲存空間', async () => {
+    const { confirm } = mockApis([], [pendingItem()])
+    confirm.mockRejectedValue(new TypeError('offline'))
+    vi.spyOn(api.auth, 'logout').mockResolvedValue(undefined)
+    const writes = vi.spyOn(Storage.prototype, 'setItem')
+    for (const logout of [false, true]) {
+      const { wrapper } = await mountPage()
+      expect(wrapper.text()).not.toContain('入帳結果待確認')
+      button('確認 影音 2026-02-15').click()
+      await flush()
+      fill('confirm-amount', '789')
+      button('確認入帳', top()).click()
+      await flush()
+      button('暫時關閉', top()).click()
+      await flush()
+      expect(writes).not.toHaveBeenCalled()
+      toggleAmountsHidden()
+      await flush()
+      expect(wrapper.text()).not.toContain('789')
+      button('核對 影音 2026-02-15').click()
+      await flush()
+      expect(top()).toBeUndefined()
+      clearPrivacyMode()
+      if (logout) {
+        await useAuth().logout()
+        await flush()
+        expect(wrapper.text()).not.toContain('入帳結果待確認')
+      }
+      wrapper.unmount()
+      writes.mockClear()
+    }
+    expect(confirm).toHaveBeenCalledTimes(2)
   })
 
   it('requires reselecting an invalid reference and retries an uncertain confirm with the same key', async () => {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, ref } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { ApiError, api } from '../../api'
 import type {
   RecurringConfirmRequest,
@@ -18,6 +18,7 @@ import QueryState from '../../components/ui/QueryState.vue'
 import RecurringConfirmForm from '../../components/recurring/RecurringConfirmForm.vue'
 import RecurringRuleForm from '../../components/recurring/RecurringRuleForm.vue'
 import { useAsyncMutation } from '../../composables/useAsyncMutation'
+import { useAuth } from '../../composables/useAuth'
 import { useAsyncQuery } from '../../composables/useAsyncQuery'
 import { useBusinessDayRefresh } from '../../composables/useBusinessDayRefresh'
 import { guardAmountEdit, useAmountEditorLock } from '../../composables/usePrivacyMode'
@@ -65,6 +66,11 @@ const references = useAsyncQuery({
 
 const subscriptions = computed(() => (rules.data.value ?? []).filter(rule => rule.isSubscription))
 const pendingPageCount = computed(() => Math.max(1, Math.ceil((pending.data.value?.total ?? 0) / PENDING_PAGE_SIZE)))
+/** 只依最新成功結果縮頁，避免換頁載入時誤回首頁；由查詢鍵變更載入有效頁。 */
+watch([pending.data, pending.status], ([, status]) => {
+  if (status !== 'success' && status !== 'empty') return
+  if (pendingPage.value > pendingPageCount.value) pendingPage.value = pendingPageCount.value
+})
 const ruleById = computed(() => new Map((rules.data.value ?? []).map(rule => [rule.id, rule])))
 
 /** 處理後同步待辦、規則（待辦數與年度實際值）與紀錄。 */
@@ -233,54 +239,100 @@ useAmountEditorLock(confirmOpen)
 const confirming = ref<RecurringPendingItem | null>(null)
 const confirmFormKey = ref(0)
 const confirmKeys = createIdempotencyKeyState()
-const confirmMutation = useAsyncMutation<{ item: RecurringPendingItem; draft: RecurringConfirmRequest }, RecurringOccurrenceResult>({
-  mutate: ({ item, draft }) => api.recurringTransactions.confirm(
-    item.ruleId,
-    item.dueDate,
-    draft,
-    confirmKeys.prepare({ ruleId: item.ruleId, dueDate: item.dueDate, ...draft }),
-  ),
-  classifyError: error => ({ uncertain: !(error instanceof ApiError && [400, 401, 403, 404, 409, 422].includes(error.status ?? 0)) }),
+type ConfirmCommand = {
+  item: RecurringPendingItem
+  draft: RecurringConfirmRequest
+  key: string
+  references: typeof references.data.value
+  keyConflict?: boolean
+}
+const unresolved = ref(new Map<string, ConfirmCommand>())
+
+/** 登出會先清除本機工作階段，無須等待路由完成切換。 */
+watch(useAuth().authState, state => {
+  if (state !== 'guest') return
+  unresolved.value.clear()
+  confirmOpen.value = false
+  confirming.value = null
+  confirmKeys.clear()
+})
+
+/** 入帳日期可由使用者修改，重試必須依原到期日識別。 */
+function occurrenceKey(item: RecurringPendingItem): string {
+  return `${item.ruleId}:${item.dueDate}`
+}
+
+const retryCommand = computed(() => confirming.value ? unresolved.value.get(occurrenceKey(confirming.value)) : undefined)
+const confirmReferences = computed(() => retryCommand.value?.references ?? references.data.value)
+const confirmMutation = useAsyncMutation<ConfirmCommand, RecurringOccurrenceResult>({
+  /** 原命令可跨表單重開，不依賴目前草稿欄位或新產生的鍵。 */
+  mutate: ({ item, draft, key }) => api.recurringTransactions.confirm(item.ruleId, item.dueDate, draft, key),
+  /** 只有明確的拒絕或終態才能解除原命令鎖定。 */
+  classifyError: error => ({
+    uncertain: !(error instanceof ApiError && (
+      [400, 401, 403, 404, 422].includes(error.status ?? 0)
+      || (error.status === 409 && ['occurrence_processed', 'occurrence_not_due'].includes(error.code ?? ''))
+    )),
+  }),
 })
 const confirmSubmitting = computed(() => confirmMutation.status.value === 'submitting')
-const confirmUncertain = computed(() => confirmMutation.uncertain.value)
 const confirmServerErrors = computed(() => confirmMutation.error.value instanceof ApiError ? confirmMutation.error.value.fieldErrors : {})
+/** 重開後仍須提示尚未核實的入帳結果。 */
 const confirmErrorMessage = computed(() => {
   const error = confirmMutation.error.value
+  if (retryCommand.value?.keyConflict) return '入帳鍵衝突。請核對最近處理紀錄與帳目，系統不會自動換鍵。'
+  if (retryCommand.value) return '無法確認是否已入帳。請按「以相同內容重試」，系統不會重複記帳。'
   if (!error) return null
-  if (confirmUncertain.value) return '無法確認是否已入帳。請按「以相同內容重試」，系統不會重複記帳。'
   if (error instanceof ApiError && error.status === 404) return `${error.userMessage}。請重新選擇失效的項目後再確認。`
   return errorMessage(error, '確認失敗，請重試。')
 })
 
-/** 開啟確認草稿；日期預填原到期日。 */
+/** 已送出且結果未明的期別沿用原命令，其他期別才開新草稿。 */
 function openConfirm(item: RecurringPendingItem): void {
   if (!guardAmountEdit(toast.error)) return
   confirmMutation.reset()
-  confirmKeys.begin()
-  confirming.value = item
+  const saved = unresolved.value.get(occurrenceKey(item))
+  if (!saved) confirmKeys.begin()
+  confirming.value = saved?.item ?? item
   confirmFormKey.value += 1
   confirmOpen.value = true
-  if (references.status.value === 'error' || references.status.value === 'stale') void references.retry()
+  if (saved || references.status.value === 'error' || references.status.value === 'stale') void references.refresh()
 }
 
 /** 送出確認；結果不明時保留原鍵與內容，重試會回放同一結果。已被處理時重新整理待辦。 */
 async function submitConfirm(draft: RecurringConfirmRequest): Promise<void> {
   const item = confirming.value
-  if (!item) return
+  if (!item || confirmSubmitting.value) return
+  const id = occurrenceKey(item)
+  const command: ConfirmCommand = retryCommand.value ?? {
+    references: references.data.value,
+    item, draft: { ...draft }, key: confirmKeys.prepare({ ruleId: item.ruleId, dueDate: item.dueDate, ...draft }),
+  }
   try {
-    await confirmMutation.submit({ item, draft })
+    await confirmMutation.submit(command)
   } catch (error) {
-    if (error instanceof ApiError && error.status === 409) await refreshAll()
+    if (!confirming.value) return
+    if (confirmMutation.uncertain.value) {
+      if (error instanceof ApiError && error.code === 'idempotency_conflict') command.keyConflict = true
+      unresolved.value.set(id, command)
+    } else {
+      unresolved.value.delete(id)
+      if (error instanceof ApiError && error.status === 409 && error.code === 'occurrence_processed') {
+        confirmOpen.value = false
+        toast.error('此期已處理，請核對最近處理紀錄。')
+      }
+    }
+    if (confirmMutation.uncertain.value || (error instanceof ApiError && error.status === 409)) await refreshAll()
     return
   }
+  unresolved.value.delete(id)
   confirmKeys.clear()
   confirmOpen.value = false
   toast.success(item.kind === 'CreditCard' ? '已建立刷卡紀錄' : '已記帳')
   await refreshAll()
 }
 
-/** 取消確認：該期仍待處理。 */
+/** 暫時關閉只卸載表單，未明命令仍由管理頁保留。 */
 function handleConfirmOpenChange(open: boolean): void {
   if (!open && confirmSubmitting.value) return
   confirmOpen.value = open
@@ -292,13 +344,14 @@ const skipMutation = useAsyncMutation<RecurringPendingItem, RecurringOccurrenceR
   mutate: item => api.recurringTransactions.skip(item.ruleId, item.dueDate),
 })
 
-/** 開啟略過確認。 */
+/** 結果未明時不能以略過覆蓋原命令。 */
 function confirmSkip(item: RecurringPendingItem): void {
+  if (unresolved.value.has(occurrenceKey(item))) return
   skipping.value = item
   skipOpen.value = true
 }
 
-/** 略過一期：保留紀錄、不記帳，之後不再提示。 */
+/** 略過不記帳；若其他裝置已先入帳，也須刷新以移除過期的待辦。 */
 async function doSkip(): Promise<void> {
   const target = skipping.value
   if (!target) return
@@ -306,6 +359,7 @@ async function doSkip(): Promise<void> {
     await skipMutation.submit(target)
   } catch (error) {
     toast.error(errorMessage(error, '略過失敗，請重試。'))
+    if (error instanceof ApiError && error.status === 409) await refreshAll()
     return
   } finally {
     skipping.value = null
@@ -324,6 +378,19 @@ async function doSkip(): Promise<void> {
       </div>
       <Button class="shrink-0" @click="openCreate">+ 新增規則</Button>
     </div>
+
+    <Card v-if="unresolved.size" class="max-md:p-3">
+      <section aria-labelledby="recurring-unresolved-heading">
+        <h2 id="recurring-unresolved-heading" class="text-base font-bold text-text-primary">入帳結果待確認</h2>
+        <p class="my-2 text-sm text-text-secondary">離開本頁、重新整理或登出會清除重試資料。之後請先核對處理紀錄與帳目。</p>
+        <ul class="divide-y divide-border-default">
+          <li v-for="[id, command] in unresolved" :key="id" class="flex items-center justify-between gap-3 py-2">
+            <span class="wrap-anywhere">{{ command.draft.description }} · {{ formatDateOnly(command.item.dueDate) }} 到期</span>
+            <Button variant="ghost" class="min-h-11 shrink-0" :aria-label="`核對 ${command.draft.description} ${command.item.dueDate}`" @click="openConfirm(command.item)">核對</Button>
+          </li>
+        </ul>
+      </section>
+    </Card>
 
     <Card class="max-md:p-3">
       <section aria-labelledby="recurring-pending-heading" :aria-busy="pending.status.value === 'loading' ? 'true' : undefined">
@@ -349,7 +416,7 @@ async function doSkip(): Promise<void> {
               </div>
               <div class="-mr-2 flex shrink-0 items-center gap-1">
                 <Button variant="ghost" class="min-h-11" :aria-label="`確認 ${item.description} ${item.dueDate}`" @click="openConfirm(item)">確認</Button>
-                <Button variant="ghost" class="min-h-11" :aria-label="`略過 ${item.description} ${item.dueDate}`" @click="confirmSkip(item)">略過</Button>
+                <Button variant="ghost" class="min-h-11" :disabled="unresolved.has(occurrenceKey(item))" :aria-label="`略過 ${item.description} ${item.dueDate}`" @click="confirmSkip(item)">略過</Button>
               </div>
             </li>
           </ul>
@@ -536,7 +603,8 @@ async function doSkip(): Promise<void> {
       :close-disabled="confirmSubmitting"
       @update:open="handleConfirmOpenChange"
     >
-      <div v-if="references.status.value === 'error' || references.status.value === 'stale'" role="alert" class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-color-warning-text/40 bg-color-warning-bg px-3 py-2 text-sm text-color-warning-text">
+      <p v-if="retryCommand" class="mb-3 text-sm text-text-secondary">暫時關閉後可從「入帳結果待確認」重開。離開本頁、重新整理或登出會清除重試資料。</p>
+      <div v-else-if="references.status.value === 'error' || references.status.value === 'stale'" role="alert" class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-color-warning-text/40 bg-color-warning-bg px-3 py-2 text-sm text-color-warning-text">
         <span>類別、支付方式或信用卡資料載入失敗，請重試。</span>
         <Button type="button" variant="ghost" @click="references.retry">重試</Button>
       </div>
@@ -548,13 +616,13 @@ async function doSkip(): Promise<void> {
         v-if="confirmOpen && confirming"
         :key="confirmFormKey"
         :item="confirming"
-        :categories="references.data.value?.categories ?? []"
-        :payment-methods="references.data.value?.paymentMethods ?? []"
-        :credit-cards="references.data.value?.creditCards ?? []"
-        :references-ready="references.data.value !== undefined"
+        :categories="confirmReferences?.categories ?? []"
+        :payment-methods="confirmReferences?.paymentMethods ?? []"
+        :credit-cards="confirmReferences?.creditCards ?? []"
+        :references-ready="confirmReferences !== undefined"
         :submitting="confirmSubmitting"
         :server-errors="confirmServerErrors"
-        :retrying="confirmUncertain"
+        :retry-draft="retryCommand?.draft"
         @submit="submitConfirm"
         @cancel="handleConfirmOpenChange(false)"
       />
