@@ -531,7 +531,7 @@ Idempotency-Key: 3c5d8f21-9e4a-4b6c-a7d0-1f2e3d4c5b6a
   "installmentPaymentIds": []
 }
 
-### PUT /api/withdrawals/{id} - 更新 ATM（同步紀錄依差額或換帳戶調整餘額；匯款只可改 description）
+### PUT /api/withdrawals/{id} - 更新 ATM（同步紀錄依差額或換帳戶調整餘額；匯款請見下例）
 PUT {{MyExpenses.Api_HostAddress}}/api/withdrawals/1
 Content-Type: application/json
 
@@ -540,6 +540,25 @@ Content-Type: application/json
   "date": "2026-07-01",
   "description": "ATM 提款",
   "bankAccountId": 1
+}
+
+### PUT /api/withdrawals/{id} - 更新網路匯款備註（200；只可改 description，amount 須為原值，並省略 installmentPaymentIds）
+PUT {{MyExpenses.Api_HostAddress}}/api/withdrawals/2
+Content-Type: application/json
+
+{
+  "amount": 3000.00,
+  "description": "七月卡費（已核對帳單）"
+}
+
+### PUT /api/withdrawals/{id} - 網路匯款帶 installmentPaymentIds 時整筆拒絕（409 transfer_locked；null、空陣列或相同內容亦同，備註也不會更新）
+PUT {{MyExpenses.Api_HostAddress}}/api/withdrawals/2
+Content-Type: application/json
+
+{
+  "amount": 3000.00,
+  "description": "七月卡費（已核對帳單）",
+  "installmentPaymentIds": []
 }
 
 ### DELETE /api/withdrawals/{id} - 刪除（同步紀錄加回實付，匯款同時還原已關聯期款，未關聯匯款不影響任何期款）

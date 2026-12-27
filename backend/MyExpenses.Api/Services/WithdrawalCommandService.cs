@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using MyExpenses.Api.Data;
 using MyExpenses.Api.Models;
@@ -197,7 +198,9 @@ public sealed class WithdrawalCommandService
             if (withdrawal.Kind == WithdrawalKind.CardTransfer)
             {
                 // 匯款金額、日期、帳戶與期款共同決定已結清範圍，只允許修改說明以免帳務與期款脫鉤。
-                if (request.Amount != withdrawal.Amount
+                // 期款清單只要出現就拒絕，不比對內容，避免呼叫端誤以為關聯已更新。
+                if (request.InstallmentPaymentIds.ValueKind != JsonValueKind.Undefined
+                    || request.Amount != withdrawal.Amount
                     || request.Date.HasValue && request.Date.Value != withdrawal.Date
                     || request.BankAccountId.HasValue && request.BankAccountId.Value != withdrawal.BankAccountId
                     || request.CardId.HasValue && request.CardId.Value != withdrawal.CardId

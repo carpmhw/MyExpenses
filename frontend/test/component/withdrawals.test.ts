@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { DOMWrapper, mount } from '@vue/test-utils'
 import { ApiError, api } from '../../src/api'
 import WithdrawalsPage from '../../src/pages/withdrawals/index.vue'
 import ConfirmDialog from '../../src/components/ui/ConfirmDialog.vue'
@@ -7,7 +7,9 @@ import Icon from '../../src/components/ui/Icon.vue'
 import type { BankAccountListResponse, Withdrawal, WithdrawalListResponse } from '../../src/types'
 import { createTestRouter, mountWithAppProviders } from '../support/render'
 import { deferred } from '../support/deferred'
-import { requestCardPayment } from '../../src/composables/useQuickEntry'
+import { requestCardPayment, requestQuickEntry } from '../../src/composables/useQuickEntry'
+import { clearCardTransferCommand } from '../../src/composables/useCardTransferCommand'
+import { amountsHidden, clearPrivacyMode, toggleAmountsHidden } from '../../src/composables/usePrivacyMode'
 import { configureAmountMask } from '../../src/utils/format'
 
 // 等待 Vue watcher 與非同步查詢完成目前排程。
@@ -138,13 +140,14 @@ const unpaidItems = {
 const mounted: { unmount: () => void }[] = []
 
 // 以真實頁面掛載，Modal 改為同層 dialog 以便查詢表單內容；測試結束統一卸載，避免舊頁面消費一次性意圖。
-function mountPage(toast = { success: vi.fn(), error: vi.fn() }, router = createTestRouter()) {
+function mountPage(toast = { success: vi.fn(), error: vi.fn() }, router = createTestRouter(), realModal = false) {
   const result = {
     toast,
     wrapper: mount(WithdrawalsPage, {
+      attachTo: realModal ? document.body : undefined,
       global: {
         plugins: [router],
-        stubs: {
+        stubs: realModal ? {} : {
           Modal: {
             props: ['open', 'title'],
             template: '<div v-if="open" role="dialog" :aria-label="title"><h2>{{ title }}</h2><slot /></div>',
@@ -230,6 +233,8 @@ function overdraftError(resultingBalance: number): ApiError {
 describe('withdrawal query reliability', () => {
   afterEach(() => {
     for (const wrapper of mounted.splice(0)) wrapper.unmount()
+    clearCardTransferCommand()
+    clearPrivacyMode()
     vi.restoreAllMocks()
   })
 
@@ -510,6 +515,8 @@ describe('withdrawal query reliability', () => {
     await flushPromises()
 
     expect(update).toHaveBeenCalledWith(9, expect.objectContaining({ amount: 7000, bankAccountId: 1, description: '八月卡費' }))
+    // 後端只要收到期款清單就會整筆拒絕，說明更新必須省略。
+    expect(update.mock.calls[0]![1]).not.toHaveProperty('installmentPaymentIds')
   })
 
   it('discloses the refund and restored payments before deleting a transfer, and notes legacy rows keep balances', async () => {
@@ -557,6 +564,8 @@ describe('withdrawal query reliability', () => {
 describe('unlinked card payments', () => {
   afterEach(() => {
     for (const wrapper of mounted.splice(0)) wrapper.unmount()
+    clearCardTransferCommand()
+    clearPrivacyMode()
     vi.restoreAllMocks()
   })
 
@@ -841,5 +850,356 @@ describe('unlinked card payments', () => {
 
     expect(remove).toHaveBeenCalledWith(10)
     expect(toast.success).toHaveBeenCalledWith('匯款已刪除')
+  })
+})
+
+const networkError = () => new ApiError({ status: null, title: 'Network error', detail: null, userMessage: '無法連線至伺服器，請稍後再試' })
+
+// 建立後端要求確認差額的錯誤。
+function differenceError(difference: number): ApiError {
+  return new ApiError({
+    status: 409,
+    code: 'confirmation_required',
+    title: 'Financial command conflict',
+    detail: '請確認扣款影響後再送出',
+    details: { currentBalance: 10000, resultingBalance: 3000, difference, currencyCode: 'TWD', requiresBalanceConfirmation: false, requiresDifferenceConfirmation: true },
+  })
+}
+
+// 按下指定文字的按鈕並等待後續查詢與命令完成。
+async function clickButton(wrapper: Wrapper, label: string): Promise<void> {
+  await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+  await flushPromises()
+}
+
+// 以重試按鈕所屬表單送出；元件未掛入文件時，點擊提交按鈕不會觸發原生 submit。
+async function retryOriginal(wrapper: Wrapper): Promise<void> {
+  expect(formDialog(wrapper).get('button[type="submit"]').text()).toBe('重試原匯款')
+  await submitForm(wrapper)
+}
+
+const uncertainScenarios = [
+  { name: 'linked', items: unpaidItems, amount: '7090', confirmation: null, expected: { installmentPaymentIds: [81, 82], expectedSelectedTotal: 7090 } },
+  { name: 'unlinked', items: noUnpaidItems, amount: '3000', confirmation: null, expected: { installmentPaymentIds: [] } },
+  { name: 'difference', items: unpaidItems, amount: '7000', confirmation: () => differenceError(-90), expected: { installmentPaymentIds: [81, 82], confirmedDifference: -90 } },
+  { name: 'overdraft', items: noUnpaidItems, amount: '3000', confirmation: () => overdraftError(-2000), expected: { installmentPaymentIds: [], confirmedResultingBalance: -2000 } },
+]
+type UncertainScenario = typeof uncertainScenarios[number]
+
+// 送出匯款（必要時先確認影響），讓首次結果因回應遺失而不明；回傳建立命令的 spy。
+async function submitUncertain(wrapper: Wrapper, scenario: UncertainScenario) {
+  const create = vi.spyOn(api.withdrawals, 'create')
+  if (scenario.confirmation) create.mockRejectedValueOnce(scenario.confirmation())
+  create.mockRejectedValueOnce(networkError())
+  await openCreate(wrapper)
+  await fillTransfer(wrapper)
+  await formDialog(wrapper).get('#withdrawal-amount').setValue(scenario.amount)
+  await formDialog(wrapper).get('#withdrawal-description').setValue('原說明')
+  await submitForm(wrapper)
+  if (scenario.confirmation) await clickButton(wrapper, '確認並送出')
+  expect(create.mock.calls.at(-1)![0]).toMatchObject({ ...scenario.expected, description: '原說明' })
+  return create
+}
+
+describe('uncertain card transfer protection', () => {
+  afterEach(() => {
+    for (const wrapper of mounted.splice(0)) wrapper.unmount()
+    clearCardTransferCommand()
+    clearPrivacyMode()
+    vi.restoreAllMocks()
+  })
+
+  it.each(uncertainScenarios)('keeps the original $name command when the description is edited before retrying', async scenario => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(scenario.items)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, scenario)
+    const original = structuredClone(create.mock.calls.at(-1))
+    create.mockResolvedValueOnce(transfer)
+
+    await formDialog(wrapper).get('#withdrawal-description').setValue('改過的說明')
+    await submitForm(wrapper)
+
+    expect(create.mock.calls.at(-1)).toEqual(original)
+    expect(create).toHaveBeenCalledTimes(scenario.confirmation ? 3 : 2)
+  })
+
+  it.each(uncertainScenarios)('restores the original $name command after the form is closed and a new transfer is started', async scenario => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValueOnce(scenario.items).mockResolvedValue(noUnpaidItems)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, scenario)
+    const original = structuredClone(create.mock.calls.at(-1))
+    const calls = create.mock.calls.length
+    create.mockResolvedValueOnce(transfer)
+
+    await formDialog(wrapper).findAll('button').find(button => ['取消', '暫時關閉'].includes(button.text()))!.trigger('click')
+    await openCreate(wrapper)
+    await formDialog(wrapper).get('input[type="radio"][value="CardTransfer"]').setValue(true)
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(calls)
+    expect((formDialog(wrapper).get('#withdrawal-description').element as HTMLInputElement).value).toBe('原說明')
+    await submitForm(wrapper)
+
+    expect(create.mock.calls.at(-1)).toEqual(original)
+    expect(create).toHaveBeenCalledTimes(calls + 1)
+  })
+
+  // 建立可在提款頁與其他頁往返的 router。
+  async function createWithdrawalsRouter() {
+    const router = createTestRouter([
+      { path: '/', component: { template: '<div />' } },
+      { path: '/withdrawals', component: { template: '<div />' } },
+    ])
+    await router.push('/withdrawals')
+    return router
+  }
+
+  const [linkedScenario, unlinkedScenario] = uncertainScenarios as [UncertainScenario, UncertainScenario]
+
+  it('disables every control and close path while sending, and only allows a temporary close once uncertain', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(unpaidItems)
+    const pending = deferred<Withdrawal>()
+    const create = vi.spyOn(api.withdrawals, 'create').mockReturnValue(pending.promise)
+    const { wrapper } = mountPage(undefined, undefined, true)
+    await flushPromises()
+    const body = new DOMWrapper(document.body)
+    await openCreate(wrapper)
+    await body.get('input[type="radio"][value="CardTransfer"]').setValue(true)
+    await body.get('#withdrawal-bank-account').setValue('1')
+    await body.get('#withdrawal-card').setValue('5')
+    await body.get('#withdrawal-due-month').setValue('2026-08')
+    await flushPromises()
+    await body.get('form').trigger('submit')
+    await body.get('form').trigger('submit')
+    await flushPromises()
+
+    const dialog = () => body.find('[role="dialog"]')
+    // 依序嘗試取消、關閉按鈕、Escape 與遮罩。
+    const tryClosing = [
+      () => dialog().findAll('button').find(button => /取消|暫時關閉/.test(button.text()))!.trigger('click'),
+      () => dialog().get('button[aria-label="關閉"]').trigger('click'),
+      () => body.trigger('keydown', { key: 'Escape' }),
+      () => body.get('.fixed.inset-0').trigger('pointerdown', { button: 0 }),
+    ]
+    const controls = dialog().findAll('form input, form select, form button')
+    expect(controls).toHaveLength(13)
+    for (const control of controls) expect(control.attributes('disabled'), control.html()).toBeDefined()
+    for (const close of tryClosing) {
+      await close()
+      await flushPromises()
+      expect(dialog().exists()).toBe(true)
+    }
+    expect(create).toHaveBeenCalledTimes(1)
+
+    pending.reject(networkError())
+    await flushPromises()
+    for (const control of dialog().findAll('form input, form select')) expect(control.attributes('disabled')).toBeDefined()
+    expect(dialog().text()).toContain('可能已扣款')
+    for (const close of tryClosing) {
+      await close()
+      await flushPromises()
+      expect(dialog().exists()).toBe(false)
+      await wrapper.findAll('button').find(button => button.text() === '查看原匯款')!.trigger('click')
+      await flushPromises()
+      expect((dialog().get('#withdrawal-amount').element as HTMLInputElement).value).toBe('7090')
+    }
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('resumes the original from an unpaid group without requerying payments or applying the new preselection', async () => {
+    mockLists()
+    const lookup = vi.spyOn(api.installments, 'unpaidItems').mockResolvedValueOnce(unpaidItems).mockResolvedValue(noUnpaidItems)
+    const router = await createWithdrawalsRouter()
+    const { wrapper } = mountPage(undefined, router)
+    await flushPromises()
+    const create = await submitUncertain(wrapper, linkedScenario)
+    await clickButton(wrapper, '暫時關閉')
+
+    await requestCardPayment(router, { cardId: 6, dueMonth: '2026-09' })
+    await flushPromises()
+
+    const dialog = formDialog(wrapper)
+    expect((dialog.get('#withdrawal-card').element as HTMLSelectElement).value).toBe('5')
+    expect((dialog.get('#withdrawal-due-month').element as HTMLInputElement).value).toBe('2026-08')
+    expect(dialog.findAll('fieldset input[type="checkbox"]').map(box => (box.element as HTMLInputElement).checked)).toEqual([true, true, true])
+    expect(dialog.text()).toContain('機票')
+    expect(dialog.find('[data-testid="balance-preview"]').exists()).toBe(false)
+    expect(lookup).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the original across an ATM withdrawal from quick entry and a page remount', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const router = await createWithdrawalsRouter()
+    const first = mountPage(undefined, router)
+    await flushPromises()
+    const create = await submitUncertain(first.wrapper, unlinkedScenario)
+    const original = structuredClone(create.mock.calls[0])
+    await clickButton(first.wrapper, '暫時關閉')
+
+    create.mockResolvedValueOnce(createWithdrawal())
+    await requestQuickEntry(router, 'withdrawal')
+    await flushPromises()
+    await fillAtm(first.wrapper, '200')
+    await submitForm(first.wrapper)
+    expect(create.mock.calls[1]![0]).toMatchObject({ kind: 'Atm', amount: 200 })
+    expect(create.mock.calls[1]![1]).not.toBe(original![1])
+
+    first.wrapper.unmount()
+    const { wrapper, toast } = mountPage(undefined, router)
+    await flushPromises()
+    expect(create).toHaveBeenCalledTimes(2)
+    create.mockResolvedValueOnce(unlinkedTransfer)
+    await clickButton(wrapper, '查看原匯款')
+    await retryOriginal(wrapper)
+
+    expect(create.mock.calls[2]).toEqual(original)
+    expect(toast.success).toHaveBeenCalledWith('匯款已建立')
+    expect(wrapper.text()).not.toContain('查看原匯款')
+  })
+
+  it('masks the pending amount and requires unmasking before the original can be resumed', async () => {
+    // 前面的案例會把遮蔽函式固定為常數；須在首次渲染前接回共用狀態，畫面才會追蹤切換。
+    configureAmountMask(() => amountsHidden.value)
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, unlinkedScenario)
+    await clickButton(wrapper, '暫時關閉')
+    const notice = () => wrapper.get('section[aria-label="未確認的網路匯款"]').text()
+    expect(notice()).toContain('NT$ 3,000')
+
+    expect(toggleAmountsHidden()).toBe('toggled')
+    await flushPromises()
+    expect(notice()).not.toContain('3,000')
+    await clickButton(wrapper, '查看原匯款')
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(toast.error).toHaveBeenLastCalledWith(expect.stringContaining('請先解除遮蔽'))
+
+    toggleAmountsHidden()
+    await clickButton(wrapper, '查看原匯款')
+    expect(amountValue(wrapper)).toBe('3000')
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('repeats the same command through consecutive failures, never resends after a failed refresh, then allows a new transfer', async () => {
+    const list = mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, uncertainScenarios[3]!)
+    const original = structuredClone(create.mock.calls[1])
+    for (const status of [null, 504, 500]) {
+      create.mockRejectedValueOnce(new ApiError({ status, title: 'Failure', detail: null }))
+      await retryOriginal(wrapper)
+      expect(create.mock.calls.at(-1)).toEqual(original)
+      expect(formDialog(wrapper).text()).toContain('可能已扣款')
+    }
+    expect(create).toHaveBeenCalledTimes(5)
+
+    create.mockResolvedValueOnce(unlinkedTransfer)
+    list.mockRejectedValueOnce(new Error('refresh failed'))
+    await retryOriginal(wrapper)
+    expect(create.mock.calls.at(-1)).toEqual(original)
+    expect(create).toHaveBeenCalledTimes(6)
+    expect(toast.success).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenLastCalledWith('提款已成功，但資料重新整理失敗，請稍後重試')
+    expect(wrapper.find('form').exists()).toBe(false)
+
+    create.mockResolvedValueOnce(unlinkedTransfer)
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(wrapper)
+    expect(create).toHaveBeenCalledTimes(7)
+    expect(create.mock.calls[6]![1]).not.toBe(original![1])
+    expect(create.mock.calls[6]![0]).not.toHaveProperty('confirmedResultingBalance')
+  })
+
+  it('unlocks the form for correction with a new key only after a definite rejection', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, unlinkedScenario)
+    create
+      .mockRejectedValueOnce(new ApiError({ status: 404, title: 'Financial resource not found', detail: '銀行帳戶不存在' }))
+      .mockResolvedValueOnce(unlinkedTransfer)
+    await retryOriginal(wrapper)
+
+    expect(toast.error).toHaveBeenLastCalledWith('銀行帳戶不存在')
+    expect(formDialog(wrapper).text()).not.toContain('可能已扣款')
+    expect(amountValue(wrapper)).toBe('3000')
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('2500')
+    await submitForm(wrapper)
+
+    expect(create.mock.calls[2]![0]).toMatchObject({ amount: 2500, description: '原說明' })
+    expect(create.mock.calls[2]![1]).not.toBe(create.mock.calls[0]![1])
+  })
+
+  it('discloses a changed impact again instead of reusing the previous confirmation', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, uncertainScenarios[3]!)
+    create.mockRejectedValueOnce(overdraftError(-2500)).mockResolvedValueOnce(unlinkedTransfer)
+    await retryOriginal(wrapper)
+
+    expect(create).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('NT$ -2,500')
+    await clickButton(wrapper, '確認並送出')
+    expect(create.mock.calls[3]![0]).toMatchObject({ amount: 3000, confirmedResultingBalance: -2500 })
+    expect(create.mock.calls[3]![1]).not.toBe(create.mock.calls[2]![1])
+  })
+
+  it.each([
+    { status: 410, code: 'result_unavailable', detail: '此筆提款已刪除，不會重新建立' },
+    { status: 409, code: 'idempotency_key_reused', detail: 'Idempotency-Key 已用於不同的請求' },
+  ])('stops retrying and asks to check the records on $code', async problem => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+    const create = await submitUncertain(wrapper, unlinkedScenario)
+    create.mockRejectedValueOnce(new ApiError({ ...problem, title: 'Conflict' }))
+    await retryOriginal(wrapper)
+
+    expect(toast.error).toHaveBeenLastCalledWith(expect.stringContaining('請先核對提款與轉帳紀錄'))
+    expect(wrapper.find('form').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('查看原匯款')
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports a result that arrived while the page was unmounted, and restores the form for a required confirmation', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const pending = deferred<Withdrawal>()
+    const create = vi.spyOn(api.withdrawals, 'create').mockReturnValueOnce(pending.promise).mockResolvedValueOnce(unlinkedTransfer)
+    const first = mountPage()
+    await flushPromises()
+    await openCreate(first.wrapper)
+    await fillTransfer(first.wrapper)
+    await formDialog(first.wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(first.wrapper)
+    first.wrapper.unmount()
+    pending.reject(overdraftError(-2000))
+    await flushPromises()
+
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+    expect(amountValue(wrapper)).toBe('3000')
+    expect(wrapper.text()).toContain('確認扣款影響')
+    expect(create).toHaveBeenCalledTimes(1)
+    await clickButton(wrapper, '確認並送出')
+
+    expect(create.mock.calls[1]![0]).toMatchObject({ amount: 3000, confirmedResultingBalance: -2000 })
+    expect(toast.success).toHaveBeenCalledWith('匯款已建立')
   })
 })

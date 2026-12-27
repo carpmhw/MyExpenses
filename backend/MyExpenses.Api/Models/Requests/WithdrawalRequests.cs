@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace MyExpenses.Api.Models.Requests;
 
 /// <summary>
@@ -24,7 +26,7 @@ public sealed class CreateWithdrawalRequest
     public decimal? ConfirmedResultingBalance { get; set; }
 }
 
-/// <summary>修改提款或網路匯款；網路匯款只接受變更說明，其餘欄位若與原值不同即拒絕。</summary>
+/// <summary>修改提款或網路匯款；網路匯款只接受變更說明，其餘欄位若與原值不同、或帶有期款清單即拒絕。</summary>
 public sealed class UpdateWithdrawalRequest
 {
     public WithdrawalKind? Kind { get; set; }
@@ -34,6 +36,8 @@ public sealed class UpdateWithdrawalRequest
     public string? Description { get; set; }
     public int? CardId { get; set; }
     public string? DueMonth { get; set; }
+    /// <summary>僅用來辨識用戶端是否送出期款清單（省略為 Undefined，明確 null 為 Null）；不解析也不套用內容。</summary>
+    public JsonElement InstallmentPaymentIds { get; set; }
     /// <summary>使用者已確認的扣款後負餘額。</summary>
     public decimal? ConfirmedResultingBalance { get; set; }
 }

@@ -953,6 +953,104 @@ public sealed class WithdrawalCommandContractTests
         AssertOutflow(final, total: 4450m, atm: 400m, transfer: 4050m, transferCount: 3);
     }
 
+    // ---------- 更新匯款時拒絕期款清單 ----------
+
+    /// <summary>驗證更新匯款只要出現期款清單欄位，不論 null、空、相同或不同內容都整筆拒絕，連同備註與帳務都不變。</summary>
+    [Theory]
+    [InlineData(true, "null")]
+    [InlineData(true, "empty")]
+    [InlineData(true, "same")]
+    [InlineData(true, "different")]
+    [InlineData(false, "null")]
+    [InlineData(false, "empty")]
+    [InlineData(false, "different")]
+    public async Task PutTransfer_WithInstallmentPaymentIds_IsRejectedWithoutChanges(bool linked, string submitted)
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m);
+        var card = await app.SeedCardAsync();
+        var paid = await app.SeedInstallmentAsync(card, [(3000m, "2026-07-15")]);
+        var unpaid = await app.SeedInstallmentAsync(card, [(500m, "2026-07-15")]);
+        var id = linked
+            ? await app.CreateTransferAsync(accountId, card, "2026-07", paid, 3000m, 3000m)
+            : await app.CreateUnlinkedTransferAsync(accountId, card, 3000m);
+        await AssertStatusAsync(
+            HttpStatusCode.OK,
+            await app.Client.PutAsJsonAsync($"/api/withdrawals/{id}", AtmUpdate(accountId, 3000m, description: "原備註")));
+
+        var response = await app.Client.PutAsJsonAsync($"/api/withdrawals/{id}", new Dictionary<string, object?>
+        {
+            ["amount"] = 3000m,
+            ["date"] = "2026-07-10",
+            ["bankAccountId"] = accountId,
+            ["description"] = "改備註",
+            ["installmentPaymentIds"] = submitted switch
+            {
+                "null" => null,
+                "empty" => Array.Empty<int>(),
+                "same" => paid,
+                _ => unpaid,
+            },
+        });
+
+        await AssertProblemCodeAsync(response, HttpStatusCode.Conflict, "transfer_locked");
+        using var stored = await app.GetJsonAsync($"/api/withdrawals/{id}");
+        Assert.Equal("原備註", stored.RootElement.GetProperty("description").GetString());
+        Assert.Equal(3000m, stored.RootElement.GetProperty("amount").GetDecimal());
+        Assert.Equal(
+            linked ? paid : [],
+            stored.RootElement.GetProperty("payments").EnumerateArray()
+                .Select(payment => payment.GetProperty("installmentPaymentId").GetInt32()).ToArray());
+        Assert.Equal(7000m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(linked, (await app.GetPaymentAsync(paid[0])).IsPaid);
+        Assert.False((await app.GetPaymentAsync(unpaid[0])).IsPaid);
+    }
+
+    /// <summary>驗證期款清單限制只適用網路匯款，ATM 更新維持忽略該欄位的既有行為。</summary>
+    [Fact]
+    public async Task PutAtm_WithInstallmentPaymentIds_KeepsExistingBehavior()
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m);
+        var id = await app.CreateAtmAsync(accountId, 1000m);
+
+        var response = await app.Client.PutAsJsonAsync($"/api/withdrawals/{id}", new
+        {
+            amount = 1500m,
+            date = "2026-07-10",
+            bankAccountId = accountId,
+            installmentPaymentIds = Array.Empty<int>(),
+        });
+
+        await AssertStatusAsync(HttpStatusCode.OK, response);
+        Assert.Equal(8500m, await app.GetBalanceAsync(accountId));
+    }
+
+    /// <summary>驗證首次入帳但回應遺失後，以原鍵原內容重試只回放原紀錄；已關聯期款已結清也不影響回放。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PostTransfer_RetryAfterLostResponse_KeepsSingleRecord(bool linked)
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m);
+        var card = await app.SeedCardAsync();
+        var ids = await app.SeedInstallmentAsync(card, [(3000m, "2026-07-15")]);
+        var request = linked
+            ? Transfer(accountId, card, "2026-07", ids, 3000m, 3000m)
+            : UnlinkedTransfer(accountId, card, 3000m);
+        app.UseNewKey();
+
+        await AssertStatusAsync(HttpStatusCode.Created, await app.Client.PostAsJsonAsync("/api/withdrawals", request));
+        var retry = await app.Client.PostAsJsonAsync("/api/withdrawals", request);
+
+        await AssertStatusAsync(HttpStatusCode.Created, retry);
+        Assert.Equal("true", retry.Headers.GetValues("X-Idempotent-Replay").Single());
+        Assert.Equal(7000m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(1, await app.CountAsync(db => db.Withdrawals));
+        Assert.Equal(linked, (await app.GetPaymentAsync(ids[0])).IsPaid);
+    }
+
     // ---------- 測試輔助 ----------
 
     /// <summary>核對列表摘要的總流出、ATM 與網路匯款分型合計。</summary>
