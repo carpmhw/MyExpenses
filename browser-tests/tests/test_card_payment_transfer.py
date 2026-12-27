@@ -277,6 +277,38 @@ def test_record_payment_while_keeping_payments_unpaid(mocked_page: Page) -> None
     expect(unpaid).to_contain_text("NT$ 7,090")
 
 
+@pytest.mark.parametrize("typed", ["", "2026/12"], ids=["empty", "slash"])
+def test_invalid_due_month_explains_why_saving_is_blocked(mocked_page: Page, typed: str) -> None:
+    """Firefox 的月份欄位是純文字框；空白或格式不符時須說明原因，改正後即可儲存。"""
+    ledger = FakeLedger(with_payments=False)
+    mocked_page.route("**/api/**", ledger.handle)
+
+    mocked_page.goto("/withdrawals")
+    mocked_page.get_by_role("button", name="新增提款與轉帳").click()
+    dialog = mocked_page.get_by_role("dialog", name="新增提款與轉帳")
+    dialog.get_by_label("網路匯款（繳卡費）").check()
+    dialog.get_by_label("信用卡").select_option("5")
+    month = dialog.get_by_label("截止月份")
+    month.press_sequentially(typed)
+    month.press("Tab")
+    dialog.get_by_label("銀行帳戶").select_option("1")
+    dialog.get_by_label("實付金額").fill("3000")
+    dialog.get_by_role("button", name="儲存").click()
+
+    expect(month).to_have_accessible_description(re.compile("例如 2026-12"))
+    expect(dialog).to_contain_text("例如 2026-12")
+    assert ledger.posts == []
+
+    month.clear()
+    month.press_sequentially("2026-12")
+    month.press("Tab")
+    expect(dialog).not_to_contain_text("例如 2026-12")
+    dialog.get_by_role("button", name="儲存").click()
+    expect(dialog).to_be_hidden()
+    assert len(ledger.posts) == 1
+    assert ledger.posts[0]["dueMonth"] == "2026-12"
+
+
 @pytest.mark.parametrize("linked", [True, False], ids=["linked", "unlinked"])
 def test_lost_response_is_retried_as_the_original_transfer(mocked_page: Page, linked: bool) -> None:
     """已扣款但回應遺失時，暫時關閉並往返其他頁後仍以原鍵原內容重試；期款已從未繳清單消失也只扣一次。"""

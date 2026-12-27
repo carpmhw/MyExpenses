@@ -498,6 +498,29 @@ describe('withdrawal query reliability', () => {
     expect(create).not.toHaveBeenCalled()
   })
 
+  it('explains the expected due month format when it blocks saving, and clears the message once valid', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create')
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper, '')
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(wrapper)
+
+    expect(create).not.toHaveBeenCalled()
+    const month = () => formDialog(wrapper).get('#withdrawal-due-month')
+    expect(month().attributes('aria-invalid')).toBe('true')
+    expect(formDialog(wrapper).get(`#${month().attributes('aria-describedby')}`).text()).toContain('例如 2026-12')
+
+    await month().setValue('2026-08')
+    await month().trigger('change')
+    await flushPromises()
+    expect(month().attributes('aria-invalid')).toBeUndefined()
+    expect(formDialog(wrapper).text()).not.toContain('例如 2026-12')
+  })
+
   it('edits only the description of a card transfer', async () => {
     mockLists([transfer])
     const update = vi.spyOn(api.withdrawals, 'update').mockResolvedValue({ ...transfer, description: '八月卡費' })

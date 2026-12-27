@@ -256,7 +256,7 @@ const formErrors = computed(() => {
   if (!form.value.bankAccountId || form.value.bankAccountId <= 0) errs.bankAccountId = '請選擇銀行帳戶'
   if (isTransfer.value && !editingItem.value) {
     if (!form.value.cardId) errs.cardId = '請選擇信用卡'
-    if (!/^\d{4}-\d{2}$/.test(form.value.dueMonth)) errs.dueMonth = '請選擇截止月份'
+    if (!/^\d{4}-\d{2}$/.test(form.value.dueMonth)) errs.dueMonth = '請選擇截止月份，或輸入西元年-月，例如 2026-12'
     if (selectedAccount.value && selectedAccount.value.currencyCode !== 'TWD') errs.bankAccountId = '信用卡繳款請改選 TWD 帳戶'
   }
   return errs
@@ -913,11 +913,12 @@ useCardPaymentTarget(intent => openCreate(intent))
           </div>
           <div>
             <label for="withdrawal-due-month" class="block text-sm font-medium text-text-primary mb-1">截止月份</label>
-            <input
+            <Input
               id="withdrawal-due-month"
               v-model="form.dueMonth"
               type="month"
-              class="w-full px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
+              placeholder="例如 2026-12"
+              :error="formErrors.dueMonth"
               :disabled="locked"
               @change="loadUnpaidItems(true)"
             />
