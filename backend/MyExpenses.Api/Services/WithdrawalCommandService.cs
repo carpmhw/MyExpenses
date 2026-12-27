@@ -23,7 +23,7 @@ public sealed class WithdrawalCommandService
     }
 
     /// <summary>
-    /// 建立 ATM 提款或網路匯款。順序固定為解析回執回放、再驗證現況，
+    /// 建立 ATM 提款或網路匯款；匯款期款清單為空時只記錄實付扣款，不結清任何期款。順序固定為解析回執回放、再驗證現況，
     /// 讓遺失回應的重試不會因期款已結清或餘額變動而被誤判失敗或重複扣款。
     /// </summary>
     public async Task<WithdrawalCommandResult> CreateAsync(
@@ -98,25 +98,29 @@ public sealed class WithdrawalCommandService
                 if (!await _db.CreditCards.AnyAsync(card => card.Id == request.CardId!.Value, cancellationToken))
                     throw NotFoundError("信用卡不存在");
 
-                selectedPayments = await LoadSelectableSelectionAsync(
-                    request.CardId!.Value,
-                    request.DueMonth!,
-                    selectedIds,
-                    cancellationToken);
-                var selectedTotal = selectedPayments.Sum(payment => payment.Amount);
-                if (selectedTotal != request.ExpectedSelectedTotal!.Value)
-                {
-                    throw ConflictError(
-                        "勾選期款金額已變更，請重新核對",
-                        "selection_changed",
-                        new Dictionary<string, object?> { ["selectedTotal"] = selectedTotal });
-                }
-
-                difference = request.Amount - selectedTotal;
                 withdrawal.CardId = request.CardId;
                 withdrawal.DueMonth = request.DueMonth;
-                withdrawal.SelectedTotal = selectedTotal;
-                withdrawal.Difference = difference;
+                // 空清單代表明確不關聯期款：合計與差額留 null，避免以零作比較基準而誤報多繳。
+                if (selectedIds.Length > 0)
+                {
+                    selectedPayments = await LoadSelectableSelectionAsync(
+                        request.CardId!.Value,
+                        request.DueMonth!,
+                        selectedIds,
+                        cancellationToken);
+                    var selectedTotal = selectedPayments.Sum(payment => payment.Amount);
+                    if (selectedTotal != request.ExpectedSelectedTotal!.Value)
+                    {
+                        throw ConflictError(
+                            "勾選期款金額已變更，請重新核對",
+                            "selection_changed",
+                            new Dictionary<string, object?> { ["selectedTotal"] = selectedTotal });
+                    }
+
+                    difference = request.Amount - selectedTotal;
+                    withdrawal.SelectedTotal = selectedTotal;
+                    withdrawal.Difference = difference;
+                }
             }
 
             var resultingBalance = account.Balance - request.Amount;
@@ -406,8 +410,15 @@ public sealed class WithdrawalCommandService
             throw ValidationError("請選擇信用卡");
         if (request.DueMonth is null || !TryParseDueMonth(request.DueMonth, out _))
             throw ValidationError("截止月份格式必須為 yyyy-MM");
-        if (request.InstallmentPaymentIds is not { Count: > 0 })
-            throw ValidationError("請至少勾選一筆應繳期款");
+        // 只有明確的空陣列才代表不關聯期款；漏傳或 null 一律拒絕，避免用戶端缺欄位時誤扣款。
+        if (request.InstallmentPaymentIds is null)
+            throw ValidationError("缺少期款清單，請重新核對；不關聯期款時須明確送出空清單");
+        if (request.InstallmentPaymentIds.Count == 0)
+        {
+            if (request.ExpectedSelectedTotal.HasValue || request.ConfirmedDifference.HasValue)
+                throw ValidationError("未關聯期款時不可指定勾選合計或差額，請重新核對");
+            return WithdrawalKind.CardTransfer;
+        }
         if (request.InstallmentPaymentIds.Distinct().Count() != request.InstallmentPaymentIds.Count)
             throw ValidationError("勾選期款不可重複");
         if (!request.ExpectedSelectedTotal.HasValue)

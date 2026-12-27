@@ -112,10 +112,14 @@ const selectedPaymentIds = ref<number[]>([])
 const unpaidItems = ref<UnpaidPaymentItem[]>([])
 const unpaidLoading = ref(false)
 const unpaidError = ref<string | null>(null)
+// 最近一次成功查詢期款的卡片與月份；與目前選擇不同即視為未知，不可當成查無期款。
+const loadedCardMonth = ref('')
 const unpaidGuard = createLatestRequestGuard()
 const createIdempotency = createIdempotencyKeyState()
 // 上一次送出結果不明時保留提示，提醒使用者以相同內容重試。
 const uncertainSubmit = ref(false)
+// 結果不明的新增命令（含已確認值）；表單未改動時原樣重送，避免漏掉確認值而換成新的冪等鍵。
+let uncertainCreate: { form: string; request: CreateWithdrawalRequest } | null = null
 
 const formDefault = useFormDefault({
   resource: 'bankAccounts',
@@ -132,6 +136,9 @@ watch(modalOpen, open => {
   formDefault.close()
   createIdempotency.clear()
   uncertainSubmit.value = false
+  uncertainCreate = null
+  // 關閉後才抵達的期款不可寫入下一個開啟的表單。
+  unpaidGuard.next()
 }, { flush: 'sync' })
 
 /** 伺服器要求確認時保存待確認的命令與揭露內容。 */
@@ -203,6 +210,12 @@ const selectedTotal = computed(() => unpaidItems.value
   .filter(item => selectedPaymentIds.value.includes(item.paymentId))
   .reduce((sum, item) => sum + item.amount, 0))
 const difference = computed(() => Math.round((form.value.amount - selectedTotal.value) * 100) / 100)
+const cardMonth = computed(() => form.value.cardId && /^\d{4}-\d{2}$/.test(form.value.dueMonth)
+  ? `${form.value.cardId}|${form.value.dueMonth}`
+  : '')
+const unpaidReady = computed(() => cardMonth.value !== '' && loadedCardMonth.value === cardMonth.value)
+// 期款仍載入中或查詢失敗時不可新增匯款，避免把未知狀態當成沒有期款。
+const awaitingUnpaid = computed(() => isTransfer.value && !editingItem.value && cardMonth.value !== '' && !unpaidReady.value)
 const allSelected = computed(() => unpaidItems.value.length > 0 && selectedPaymentIds.value.length === unpaidItems.value.length)
 
 /**
@@ -227,11 +240,13 @@ const formErrors = computed(() => {
   if (isTransfer.value && !editingItem.value) {
     if (!form.value.cardId) errs.cardId = '請選擇信用卡'
     if (!/^\d{4}-\d{2}$/.test(form.value.dueMonth)) errs.dueMonth = '請選擇截止月份'
-    if (selectedPaymentIds.value.length === 0) errs.payments = '請至少勾選一筆應繳期款'
     if (selectedAccount.value && selectedAccount.value.currencyCode !== 'TWD') errs.bankAccountId = '信用卡繳款請改選 TWD 帳戶'
   }
   return errs
 })
+
+// 金額、勾選或其他命令內容一改動，先前揭露的確認即失效，須由伺服器重新核對。
+watch(() => JSON.stringify(buildCreateRequest()), () => { confirmation.value = null }, { flush: 'sync' })
 
 // 預設起日：使用者設定了預設查詢期間時依偏好計算，否則為本月區間。
 function getDefaultStartDate() {
@@ -257,9 +272,7 @@ function openCreate(intent?: CardPaymentIntent) {
     dueMonth: intent?.dueMonth ?? '',
   }
   amountTouched.value = false
-  selectedPaymentIds.value = []
-  unpaidItems.value = []
-  unpaidError.value = null
+  resetUnpaidItems()
   createIdempotency.begin()
   uncertainSubmit.value = false
   modalOpen.value = true
@@ -292,16 +305,25 @@ function openEdit(item: Withdrawal) {
   modalOpen.value = true
 }
 
-// 切換類型時清除匯款專屬欄位，避免 ATM 夾帶期款。
+// 切換類型時清除匯款專屬欄位與自動帶入的合計，避免 ATM 夾帶期款。
 function setKind(kind: WithdrawalKind) {
   form.value.kind = kind
   if (kind === 'Atm') {
-    selectedPaymentIds.value = []
-    unpaidItems.value = []
-    unpaidError.value = null
+    resetUnpaidItems()
+    syncAmountWithSelection()
   } else if (form.value.cardId && form.value.dueMonth) {
     void loadUnpaidItems(true)
   }
+}
+
+// 捨棄目前期款、勾選與進行中的查詢，讓遲到的回應無法寫回。
+function resetUnpaidItems() {
+  unpaidGuard.next()
+  unpaidLoading.value = false
+  unpaidError.value = null
+  unpaidItems.value = []
+  selectedPaymentIds.value = []
+  loadedCardMonth.value = ''
 }
 
 /**
@@ -309,16 +331,17 @@ function setKind(kind: WithdrawalKind) {
  * 讀取失敗時保留錯誤與重試，不把失敗當成沒有應繳。
  */
 async function loadUnpaidItems(selectAll = false): Promise<void> {
-  selectedPaymentIds.value = []
-  unpaidItems.value = []
-  unpaidError.value = null
-  if (!form.value.cardId || !/^\d{4}-\d{2}$/.test(form.value.dueMonth)) return
+  resetUnpaidItems()
+  syncAmountWithSelection()
+  const requested = cardMonth.value
+  if (!requested) return
   const generation = unpaidGuard.next()
   unpaidLoading.value = true
   try {
     const result = await api.installments.unpaidItems({ cardId: form.value.cardId, dueMonth: form.value.dueMonth })
     if (!unpaidGuard.isLatest(generation)) return
     unpaidItems.value = result.items
+    loadedCardMonth.value = requested
     if (selectAll) selectedPaymentIds.value = result.items.map(item => item.paymentId)
     syncAmountWithSelection()
   } catch (error) {
@@ -349,7 +372,10 @@ function toggleAll(checked: boolean) {
   syncAmountWithSelection()
 }
 
-/** 建立新增命令；確認值只在使用者確認後加入，並一併納入冪等內容。 */
+/**
+ * 建立新增命令；確認值只在使用者確認後加入，並一併納入冪等內容。
+ * 未勾選期款時明確送出空清單且省略合計，代表只記錄扣款。
+ */
 function buildCreateRequest(confirmed?: PendingConfirmation): CreateWithdrawalRequest {
   const base: CreateWithdrawalRequest = {
     kind: form.value.kind,
@@ -362,7 +388,7 @@ function buildCreateRequest(confirmed?: PendingConfirmation): CreateWithdrawalRe
     base.cardId = form.value.cardId
     base.dueMonth = form.value.dueMonth
     base.installmentPaymentIds = [...selectedPaymentIds.value].sort((a, b) => a - b)
-    base.expectedSelectedTotal = selectedTotal.value
+    if (selectedPaymentIds.value.length > 0) base.expectedSelectedTotal = selectedTotal.value
   }
   if (confirmed?.requiresDifference && confirmed.difference !== null) base.confirmedDifference = confirmed.difference
   if (confirmed?.requiresBalance && confirmed.resultingBalance !== null) base.confirmedResultingBalance = confirmed.resultingBalance
@@ -383,22 +409,25 @@ function buildUpdateRequest(confirmed?: PendingConfirmation): UpdateWithdrawalRe
 }
 
 /**
- * 送出提款命令。新增沿用凍結的冪等鍵：結果不明時保留原鍵與原內容供重試；
+ * 送出提款命令。新增沿用凍結的冪等鍵：結果不明且表單未改動時，以原鍵重送含確認值的原內容；
  * 後端要求確認時開啟確認視窗，確認後以含確認值的新內容重送。寫入成功後的重整失敗不會重送命令。
  */
 async function save(confirmed?: PendingConfirmation): Promise<void> {
   const errs = formErrors.value
-  if (saving.value || bankAccountLoading.value || bankAccountError.value || Object.keys(errs).length > 0) return
+  if (saving.value || bankAccountLoading.value || bankAccountError.value || awaitingUnpaid.value || Object.keys(errs).length > 0) return
 
   formDefault.freeze()
   saving.value = true
   const editing = editingItem.value
+  const submittedForm = JSON.stringify(buildCreateRequest())
+  const request = !confirmed && uncertainCreate?.form === submittedForm
+    ? uncertainCreate.request
+    : buildCreateRequest(confirmed)
   try {
     if (editing) {
       await api.withdrawals.update(editing.id, buildUpdateRequest(confirmed))
       toast.success(editing.kind === 'CardTransfer' ? '匯款說明已更新' : '提款已更新')
     } else {
-      const request = buildCreateRequest(confirmed)
       const key = createIdempotency.prepare(request)
       await api.withdrawals.create(request, key)
       createIdempotency.clear()
@@ -409,6 +438,9 @@ async function save(confirmed?: PendingConfirmation): Promise<void> {
     modalOpen.value = false
   } catch (e) {
     if (e instanceof ApiError && e.code === 'confirmation_required') {
+      // 後端先查回執才要求確認，因此可確定這份內容尚未寫入。
+      uncertainSubmit.value = false
+      uncertainCreate = null
       confirmation.value = {
         currentBalance: e.details?.currentBalance ?? null,
         resultingBalance: e.details?.resultingBalance ?? null,
@@ -420,9 +452,14 @@ async function save(confirmed?: PendingConfirmation): Promise<void> {
       return
     }
     confirmation.value = null
-    if (e instanceof ApiError && e.code === 'selection_changed') void loadUnpaidItems()
+    if (e instanceof ApiError && e.code === 'selection_changed') {
+      // 期款已變更時連同實付一併清除，避免勾選消失後原金額被直接當成未關聯匯款送出。
+      amountTouched.value = false
+      void loadUnpaidItems()
+    }
     // 4xx 為確定未寫入；網路中斷或 5xx 結果不明，保留原鍵以相同內容重試。
     uncertainSubmit.value = !(e instanceof ApiError && e.status !== null && e.status < 500)
+    uncertainCreate = uncertainSubmit.value && !editing ? { form: submittedForm, request } : null
     toast.error(e instanceof ApiError ? e.userMessage : '儲存失敗')
     return
   } finally {
@@ -438,6 +475,11 @@ function acceptConfirmation() {
   void save(confirmed)
 }
 
+// 匯款沒有任何關聯期款即為只記錄實付的未關聯匯款；ATM 不適用此標示。
+function isUnlinkedTransfer(item: Withdrawal): boolean {
+  return item.kind === 'CardTransfer' && item.payments.length === 0
+}
+
 // 開啟刪除確認並揭露退款帳戶、金額與要還原的期款。
 function confirmDelete(item: Withdrawal) {
   deletingItem.value = item
@@ -450,6 +492,7 @@ const deleteDescription = computed(() => {
   if (!item.balanceApplied) return '此為升級前的歷史紀錄，刪除不影響任何帳戶餘額。此操作無法復原。'
   const refund = `${item.bankAccount.bankName} 將加回 ${formatCurrency(item.amount, item.bankAccount.currencyCode)}`
   if (item.kind !== 'CardTransfer') return `${refund}。此操作無法復原。`
+  if (isUnlinkedTransfer(item)) return `${refund}。此匯款未關聯期款，刪除不影響任何期款。此操作無法復原。`
   return `${refund}，所選 ${item.payments.length} 筆期款（合計 ${formatCurrency(item.selectedTotal, 'TWD')}）將恢復未繳並清除實繳日。此操作無法復原。`
 })
 
@@ -461,7 +504,7 @@ async function doDelete(): Promise<void> {
     await api.withdrawals.delete(item.id)
     confirmOpen.value = false
     deletingItem.value = null
-    toast.success(item.kind === 'CardTransfer' ? '匯款已刪除，期款已還原' : '提款已刪除')
+    toast.success(item.kind !== 'CardTransfer' ? '提款已刪除' : isUnlinkedTransfer(item) ? '匯款已刪除' : '匯款已刪除，期款已還原')
   } catch (e) {
     toast.error(e instanceof ApiError ? e.userMessage : '刪除失敗')
     return
@@ -642,6 +685,7 @@ useCardPaymentTarget(intent => openCreate(intent))
           <td class="py-3 px-4 text-sm whitespace-nowrap">
             {{ KIND_LABELS[item.kind] }}
             <span v-if="!item.balanceApplied" class="ml-1 text-xs text-text-tertiary">（歷史，未同步餘額）</span>
+            <span v-if="isUnlinkedTransfer(item)" class="ml-1 text-xs text-text-tertiary">（未關聯期款）</span>
           </td>
           <td class="py-3 px-4 w-[180px]">
             <span class="inline-flex items-center px-2 py-0.5 rounded-md text-xs border border-color-info bg-color-info-bg text-color-info-text">
@@ -709,11 +753,11 @@ useCardPaymentTarget(intent => openCreate(intent))
           <legend class="block text-sm font-medium text-text-primary mb-1">類型</legend>
           <div class="flex gap-4">
             <label class="inline-flex items-center gap-2 text-sm text-text-primary min-h-11">
-              <input type="radio" name="withdrawal-kind" value="Atm" :checked="form.kind === 'Atm'" @change="setKind('Atm')">
+              <input type="radio" name="withdrawal-kind" value="Atm" :checked="form.kind === 'Atm'" :disabled="saving || uncertainSubmit" @change="setKind('Atm')">
               ATM 提款
             </label>
             <label class="inline-flex items-center gap-2 text-sm text-text-primary min-h-11">
-              <input type="radio" name="withdrawal-kind" value="CardTransfer" :checked="form.kind === 'CardTransfer'" @change="setKind('CardTransfer')">
+              <input type="radio" name="withdrawal-kind" value="CardTransfer" :checked="form.kind === 'CardTransfer'" :disabled="saving || uncertainSubmit" @change="setKind('CardTransfer')">
               網路匯款（繳卡費）
             </label>
           </div>
@@ -734,7 +778,7 @@ useCardPaymentTarget(intent => openCreate(intent))
               :options="cardOptions"
               placeholder="選擇信用卡"
               :error="formErrors.cardId"
-              :disabled="saving"
+              :disabled="saving || uncertainSubmit"
               @update:model-value="form.cardId = Number($event); loadUnpaidItems(true)"
             />
           </div>
@@ -745,7 +789,7 @@ useCardPaymentTarget(intent => openCreate(intent))
               v-model="form.dueMonth"
               type="month"
               class="w-full px-3 py-2 border border-border-strong rounded-lg text-sm text-text-primary bg-bg-card focus:outline-none focus:ring-2 focus:ring-focus-ring focus:border-accent-primary"
-              :disabled="saving"
+              :disabled="saving || uncertainSubmit"
               @change="loadUnpaidItems(true)"
             />
           </div>
@@ -754,12 +798,12 @@ useCardPaymentTarget(intent => openCreate(intent))
             <p v-if="unpaidLoading" role="status" class="text-sm text-text-secondary">載入應繳期款中…</p>
             <div v-else-if="unpaidError" role="alert" class="text-sm text-color-warning-text">
               {{ unpaidError }}
-              <Button type="button" variant="ghost" @click="loadUnpaidItems()">重試</Button>
+              <Button type="button" variant="ghost" @click="loadUnpaidItems(true)">重試</Button>
             </div>
-            <p v-else-if="form.cardId && form.dueMonth && unpaidItems.length === 0" class="text-sm text-text-secondary">此卡此月份沒有未繳期款。</p>
-            <template v-else-if="unpaidItems.length > 0">
+            <p v-else-if="unpaidReady && unpaidItems.length === 0" role="status" class="text-sm text-text-secondary">此卡此月份沒有未繳期款，可直接輸入實付金額記錄繳款。</p>
+            <template v-else-if="unpaidReady">
               <label class="flex items-center gap-2 text-sm text-text-primary min-h-11">
-                <input type="checkbox" :checked="allSelected" @change="toggleAll(($event.target as HTMLInputElement).checked)">
+                <input type="checkbox" :checked="allSelected" :disabled="saving || uncertainSubmit" @change="toggleAll(($event.target as HTMLInputElement).checked)">
                 全選（{{ unpaidItems.length }} 筆）
               </label>
               <ul class="divide-y divide-border-default">
@@ -768,6 +812,7 @@ useCardPaymentTarget(intent => openCreate(intent))
                     <input
                       type="checkbox"
                       :checked="selectedPaymentIds.includes(item.paymentId)"
+                      :disabled="saving || uncertainSubmit"
                       @change="togglePayment(item.paymentId, ($event.target as HTMLInputElement).checked)"
                     >
                     <span class="flex-1">
@@ -778,8 +823,8 @@ useCardPaymentTarget(intent => openCreate(intent))
                   </label>
                 </li>
               </ul>
+              <p v-if="selectedPaymentIds.length === 0" role="status" class="mt-1 text-xs text-color-warning-text">未勾選期款：只記錄帳戶扣款，上列期款維持未繳。</p>
             </template>
-            <p v-if="formErrors.payments && unpaidItems.length > 0" class="mt-1 text-xs text-color-expense-text">{{ formErrors.payments }}</p>
           </fieldset>
         </template>
 
@@ -848,7 +893,7 @@ useCardPaymentTarget(intent => openCreate(intent))
         </p>
         <div class="flex justify-end gap-3 pt-2">
           <Button variant="ghost" type="button" @click="modalOpen = false">取消</Button>
-          <Button type="submit" :loading="saving">儲存</Button>
+          <Button type="submit" :loading="saving" :disabled="awaitingUnpaid">儲存</Button>
         </div>
       </form>
     </Modal>
@@ -876,11 +921,14 @@ useCardPaymentTarget(intent => openCreate(intent))
         <p>
           {{ detailItem.card ? `${detailItem.card.bankName} (${detailItem.card.lastFourDigits})` : '' }} · 截止月份 {{ detailItem.dueMonth }}
         </p>
-        <p>
+        <p v-if="isUnlinkedTransfer(detailItem)">
+          實付 {{ formatCurrency(detailItem.amount, 'TWD') }} · 未關聯期款，只記錄帳戶扣款
+        </p>
+        <p v-else>
           實付 {{ formatCurrency(detailItem.amount, 'TWD') }} · 勾選合計 {{ formatCurrency(detailItem.selectedTotal, 'TWD') }} · 差額
           {{ (detailItem.difference ?? 0) > 0 ? '+' : '' }}{{ formatCurrency(detailItem.difference, 'TWD') }}
         </p>
-        <ul class="divide-y divide-border-default">
+        <ul v-if="detailItem.payments.length > 0" class="divide-y divide-border-default">
           <li v-for="payment in detailItem.payments" :key="payment.installmentPaymentId" class="flex justify-between py-2">
             <span>{{ payment.description || '未命名項目' }} · 第 {{ payment.period }}/{{ payment.periods }} 期 · 截止 {{ payment.dueDate }}</span>
             <span>{{ formatCurrency(payment.amount, 'TWD') }}</span>

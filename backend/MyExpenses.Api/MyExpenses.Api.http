@@ -515,6 +515,22 @@ Idempotency-Key: 0a9e7c55-6d3f-4f1b-8a2e-5c4b3d2e1f00
   "confirmedDifference": -90.00
 }
 
+### POST /api/withdrawals - 只記錄實付卡費、不關聯期款（必須明確送出空陣列，且不帶 expectedSelectedTotal／confirmedDifference；漏傳或 null 會被拒絕）
+POST {{MyExpenses.Api_HostAddress}}/api/withdrawals
+Content-Type: application/json
+Idempotency-Key: 3c5d8f21-9e4a-4b6c-a7d0-1f2e3d4c5b6a
+
+{
+  "kind": "CardTransfer",
+  "amount": 3000.00,
+  "date": "2026-07-10",
+  "description": "七月卡費",
+  "bankAccountId": 1,
+  "cardId": 1,
+  "dueMonth": "2026-07",
+  "installmentPaymentIds": []
+}
+
 ### PUT /api/withdrawals/{id} - 更新 ATM（同步紀錄依差額或換帳戶調整餘額；匯款只可改 description）
 PUT {{MyExpenses.Api_HostAddress}}/api/withdrawals/1
 Content-Type: application/json
@@ -526,7 +542,7 @@ Content-Type: application/json
   "bankAccountId": 1
 }
 
-### DELETE /api/withdrawals/{id} - 刪除（同步紀錄加回實付，匯款同時還原所選期款）
+### DELETE /api/withdrawals/{id} - 刪除（同步紀錄加回實付，匯款同時還原已關聯期款，未關聯匯款不影響任何期款）
 DELETE {{MyExpenses.Api_HostAddress}}/api/withdrawals/1
 
 

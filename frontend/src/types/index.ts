@@ -918,8 +918,10 @@ export interface Withdrawal {
   cardId: number | null
   card: { id: number; bankName: string; lastFourDigits: string } | null
   dueMonth: string | null
+  /** 勾選合計與差額；ATM 及未關聯期款的匯款為 null。 */
   selectedTotal: number | null
   difference: number | null
+  /** 匯款結清的期款；CardTransfer 為空陣列時代表未關聯期款。 */
   payments: WithdrawalPaymentLink[]
 }
 
@@ -932,6 +934,7 @@ export interface CreateWithdrawalRequest {
   description?: string | null
   cardId?: number
   dueMonth?: string
+  /** 網路匯款必填；空陣列代表只記錄扣款，此時不可帶 expectedSelectedTotal 與 confirmedDifference。 */
   installmentPaymentIds?: number[]
   expectedSelectedTotal?: number
   confirmedDifference?: number

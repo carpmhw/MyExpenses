@@ -369,9 +369,9 @@ public sealed class WithdrawalCommandContractTests
 
     // ---------- 3.2 匯款選取重驗 ----------
 
-    /// <summary>驗證空選、重複、跨卡、跨月、過期金額、已繳、已刪除與非 TWD 帳戶皆整筆拒絕。</summary>
+    /// <summary>驗證空選卻帶合計、重複、跨卡、跨月、過期金額、已繳、已刪除與非 TWD 帳戶皆整筆拒絕。</summary>
     [Theory]
-    [InlineData("empty", HttpStatusCode.BadRequest, null)]
+    [InlineData("emptyWithTotal", HttpStatusCode.BadRequest, null)]
     [InlineData("duplicate", HttpStatusCode.BadRequest, null)]
     [InlineData("crossCard", HttpStatusCode.UnprocessableEntity, "selection_mismatch")]
     [InlineData("crossMonth", HttpStatusCode.UnprocessableEntity, "selection_mismatch")]
@@ -395,7 +395,7 @@ public sealed class WithdrawalCommandContractTests
         var accountId = twd;
         switch (scenario)
         {
-            case "empty": ids = []; break;
+            case "emptyWithTotal": ids = []; break;
             case "duplicate": ids = [july[0], july[0]]; break;
             case "crossCard": ids = [july[0], other[0]]; expected = 3800m; break;
             case "crossMonth": ids = [july[0], august[0]]; expected = 3500m; break;
@@ -715,7 +715,255 @@ public sealed class WithdrawalCommandContractTests
         Assert.Equal(HttpStatusCode.NoContent, unlinkedDelete.StatusCode);
     }
 
+    // ---------- 未關聯期款的匯款 ----------
+
+    /// <summary>驗證明確空清單在從無交易、已繳清與仍有未繳期款時都只扣實付，保存卡片與月份且不動期款。</summary>
+    [Theory]
+    [InlineData("noHistory")]
+    [InlineData("settled")]
+    [InlineData("unpaid")]
+    public async Task PostUnlinkedTransfer_RecordsActualWithoutTouchingPayments(string scenario)
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m);
+        var card = await app.SeedCardAsync();
+        int[] ids = scenario == "noHistory"
+            ? []
+            : await app.SeedInstallmentAsync(card, [(7090m, "2026-07-15")], paid: scenario == "settled");
+
+        var response = await app.PostAsync(UnlinkedTransfer(accountId, card, 3000m));
+
+        await AssertStatusAsync(HttpStatusCode.Created, response);
+        using var body = await ReadJsonAsync(response);
+        Assert.Equal("CardTransfer", body.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(3000m, body.RootElement.GetProperty("amount").GetDecimal());
+        Assert.Equal("2026-07-10", body.RootElement.GetProperty("date").GetString());
+        Assert.Equal(card, body.RootElement.GetProperty("cardId").GetInt32());
+        Assert.Equal("2026-07", body.RootElement.GetProperty("dueMonth").GetString());
+        Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("selectedTotal").ValueKind);
+        Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("difference").ValueKind);
+        Assert.Equal(0, body.RootElement.GetProperty("payments").GetArrayLength());
+        Assert.Equal(7000m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(0, await app.CountAsync(db => db.WithdrawalPayments));
+        Assert.Equal(0, await app.CountAsync(db => db.Transactions));
+        foreach (var id in ids)
+        {
+            var payment = await app.GetPaymentAsync(id);
+            Assert.Equal(scenario == "settled", payment.IsPaid);
+            Assert.Equal(scenario == "settled" ? new DateOnly(2026, 7, 1) : null, payment.PaidDate);
+        }
+    }
+
+    /// <summary>驗證漏傳或 null 清單、矛盾欄位、無效卡片或月份及非 TWD 帳戶不會被當成未關聯匯款扣款。</summary>
+    [Theory]
+    [InlineData("missingList", HttpStatusCode.BadRequest)]
+    [InlineData("nullList", HttpStatusCode.BadRequest)]
+    [InlineData("zeroTotal", HttpStatusCode.BadRequest)]
+    [InlineData("confirmedDifference", HttpStatusCode.BadRequest)]
+    [InlineData("missingCard", HttpStatusCode.BadRequest)]
+    [InlineData("unknownCard", HttpStatusCode.NotFound)]
+    [InlineData("missingMonth", HttpStatusCode.BadRequest)]
+    [InlineData("invalidMonth", HttpStatusCode.BadRequest)]
+    [InlineData("foreignAccount", HttpStatusCode.UnprocessableEntity)]
+    public async Task PostUnlinkedTransfer_InvalidInput_DoesNotDeduct(string scenario, HttpStatusCode status)
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m, scenario == "foreignAccount" ? "USD" : "TWD");
+        var card = await app.SeedCardAsync();
+        var payload = new Dictionary<string, object?>
+        {
+            ["kind"] = "CardTransfer",
+            ["amount"] = 3000m,
+            ["date"] = "2026-07-10",
+            ["bankAccountId"] = accountId,
+            ["cardId"] = card,
+            ["dueMonth"] = "2026-07",
+            ["installmentPaymentIds"] = Array.Empty<int>(),
+        };
+        switch (scenario)
+        {
+            case "missingList": payload.Remove("installmentPaymentIds"); break;
+            case "nullList": payload["installmentPaymentIds"] = null; break;
+            case "zeroTotal": payload["expectedSelectedTotal"] = 0m; break;
+            case "confirmedDifference": payload["confirmedDifference"] = 3000m; break;
+            case "missingCard": payload.Remove("cardId"); break;
+            case "unknownCard": payload["cardId"] = 4242; break;
+            case "missingMonth": payload.Remove("dueMonth"); break;
+            case "invalidMonth": payload["dueMonth"] = "2026-13"; break;
+        }
+
+        var response = await app.PostAsync(payload);
+
+        await AssertStatusAsync(status, response);
+        Assert.Equal(10000m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(0, await app.CountAsync(db => db.Withdrawals));
+        Assert.Equal(0, await app.CountAsync(db => db.IdempotencyRecords));
+    }
+
+    /// <summary>驗證未關聯匯款透支只要求餘額確認，確認後落帳；同鍵同內容回放、同鍵異內容拒絕，全程只扣一次。</summary>
+    [Fact]
+    public async Task PostUnlinkedTransfer_OverdraftConfirmationAndRetry_DeductOnce()
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(2000m);
+        var card = await app.SeedCardAsync();
+        var ids = await app.SeedInstallmentAsync(card, [(3000m, "2026-07-15")]);
+
+        var unconfirmed = await app.PostAsync(UnlinkedTransfer(accountId, card, 3000m));
+        using (var problem = await AssertProblemCodeAsync(unconfirmed, HttpStatusCode.Conflict, "confirmation_required"))
+        {
+            Assert.Equal(-1000m, problem.RootElement.GetProperty("resultingBalance").GetDecimal());
+            Assert.True(problem.RootElement.GetProperty("requiresBalanceConfirmation").GetBoolean());
+            Assert.False(problem.RootElement.GetProperty("requiresDifferenceConfirmation").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, problem.RootElement.GetProperty("selectedTotal").ValueKind);
+            Assert.Equal(JsonValueKind.Null, problem.RootElement.GetProperty("difference").ValueKind);
+        }
+        Assert.Equal(2000m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(0, await app.CountAsync(db => db.Withdrawals));
+        Assert.Equal(0, await app.CountAsync(db => db.IdempotencyRecords));
+
+        app.UseNewKey();
+        var confirmed = UnlinkedTransfer(accountId, card, 3000m, confirmedResultingBalance: -1000m);
+        var first = await app.Client.PostAsJsonAsync("/api/withdrawals", confirmed);
+        var replay = await app.Client.PostAsJsonAsync("/api/withdrawals", confirmed);
+        var linkedInstead = await app.Client.PostAsJsonAsync(
+            "/api/withdrawals",
+            Transfer(accountId, card, "2026-07", ids, 3000m, 3000m, confirmedResultingBalance: -1000m));
+
+        await AssertStatusAsync(HttpStatusCode.Created, first);
+        await AssertStatusAsync(HttpStatusCode.Created, replay);
+        Assert.Equal("true", replay.Headers.GetValues("X-Idempotent-Replay").Single());
+        using (var firstBody = await ReadJsonAsync(first))
+        using (var replayBody = await ReadJsonAsync(replay))
+        {
+            Assert.Equal(
+                firstBody.RootElement.GetProperty("id").GetInt32(),
+                replayBody.RootElement.GetProperty("id").GetInt32());
+        }
+        await AssertProblemCodeAsync(linkedInstead, HttpStatusCode.Conflict, "idempotency_key_reused");
+        Assert.Equal(-1000m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(1, await app.CountAsync(db => db.Withdrawals));
+        Assert.False((await app.GetPaymentAsync(ids[0])).IsPaid);
+    }
+
+    /// <summary>驗證未關聯匯款只能改備註，改金額或月份皆拒絕且帳務不變。</summary>
+    [Fact]
+    public async Task PutUnlinkedTransfer_OnlyDescriptionIsEditable()
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m);
+        var card = await app.SeedCardAsync();
+        var id = await app.CreateUnlinkedTransferAsync(accountId, card, 3000m);
+
+        var amount = await app.Client.PutAsJsonAsync($"/api/withdrawals/{id}", AtmUpdate(accountId, 2500m));
+        var month = await app.Client.PutAsJsonAsync(
+            $"/api/withdrawals/{id}",
+            new { amount = 3000m, date = "2026-07-10", bankAccountId = accountId, dueMonth = "2026-08" });
+        var description = await app.Client.PutAsJsonAsync(
+            $"/api/withdrawals/{id}",
+            AtmUpdate(accountId, 3000m, description: "七月卡費"));
+
+        await AssertProblemCodeAsync(amount, HttpStatusCode.Conflict, "transfer_locked");
+        await AssertProblemCodeAsync(month, HttpStatusCode.Conflict, "transfer_locked");
+        await AssertStatusAsync(HttpStatusCode.OK, description);
+        using var body = await ReadJsonAsync(description);
+        Assert.Equal("七月卡費", body.RootElement.GetProperty("description").GetString());
+        Assert.Equal("2026-07", body.RootElement.GetProperty("dueMonth").GetString());
+        Assert.Equal(3000m, body.RootElement.GetProperty("amount").GetDecimal());
+        Assert.Equal(7000m, await app.GetBalanceAsync(accountId));
+    }
+
+    /// <summary>驗證刪除未關聯匯款只退款一次，同卡同月的已結清、手動已繳、未繳期款與其他匯款都不變。</summary>
+    [Fact]
+    public async Task DeleteUnlinkedTransfer_RefundsOnceAndKeepsOtherRecords()
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(10000m);
+        var card = await app.SeedCardAsync();
+        var linked = await app.SeedInstallmentAsync(card, [(1000m, "2026-07-15")]);
+        var manual = await app.SeedInstallmentAsync(card, [(200m, "2026-07-15")], paid: true);
+        var unpaid = await app.SeedInstallmentAsync(card, [(500m, "2026-07-15")]);
+        var linkedId = await app.CreateTransferAsync(accountId, card, "2026-07", linked, 1000m, 1000m);
+        var otherUnlinkedId = await app.CreateUnlinkedTransferAsync(accountId, card, 300m);
+        var id = await app.CreateUnlinkedTransferAsync(accountId, card, 3000m);
+        Assert.Equal(5700m, await app.GetBalanceAsync(accountId));
+
+        var first = await app.Client.DeleteAsync($"/api/withdrawals/{id}");
+        var second = await app.Client.DeleteAsync($"/api/withdrawals/{id}");
+
+        Assert.Equal(HttpStatusCode.NoContent, first.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, second.StatusCode);
+        Assert.Equal(8700m, await app.GetBalanceAsync(accountId));
+        Assert.Equal(new DateOnly(2026, 7, 10), (await app.GetPaymentAsync(linked[0])).PaidDate);
+        Assert.Equal(new DateOnly(2026, 7, 1), (await app.GetPaymentAsync(manual[0])).PaidDate);
+        Assert.False((await app.GetPaymentAsync(unpaid[0])).IsPaid);
+        Assert.Equal(1, await app.CountAsync(db => db.WithdrawalPayments));
+        foreach (var remaining in new[] { linkedId, otherUnlinkedId })
+            Assert.Equal(HttpStatusCode.OK, (await app.Client.GetAsync($"/api/withdrawals/{remaining}")).StatusCode);
+    }
+
+    /// <summary>
+    /// 驗證 3,000 元未關聯匯款只增加網路匯款與總流出，摘要在分頁前計算；列表與單筆均載入已關聯明細，
+    /// 消費不因匯款增加，後補刷卡只計該筆一次且不自動結清。
+    /// </summary>
+    [Fact]
+    public async Task UnlinkedTransfer_ListAndConsumption_CountOutflowWithoutConsumption()
+    {
+        await using var app = await CreateAppAsync();
+        var accountId = await app.SeedAccountAsync(50000m);
+        var card = await app.SeedCardAsync();
+        var otherCard = await app.SeedCardAsync();
+        var linkedPayments = await app.SeedInstallmentAsync(card, [(1000m, "2026-07-15")]);
+        await app.CreateAtmAsync(accountId, 400m);
+        var linkedId = await app.CreateTransferAsync(accountId, card, "2026-07", linkedPayments, 1000m, 1000m);
+        await app.CreateUnlinkedTransferAsync(accountId, otherCard, 50m);
+        using var before = await app.GetJsonAsync("/api/withdrawals?page=1&pageSize=1");
+        AssertOutflow(before, total: 1450m, atm: 400m, transfer: 1050m, transferCount: 2);
+        Assert.Equal(1000m, await app.GetConsumptionAsync());
+
+        var unlinkedId = await app.CreateUnlinkedTransferAsync(accountId, card, 3000m);
+
+        using var after = await app.GetJsonAsync("/api/withdrawals?page=1&pageSize=1");
+        AssertOutflow(after, total: 4450m, atm: 400m, transfer: 4050m, transferCount: 3);
+        Assert.Equal(1, after.RootElement.GetProperty("items").GetArrayLength());
+        Assert.Equal(1000m, await app.GetConsumptionAsync());
+
+        using var byCard = await app.GetJsonAsync($"/api/withdrawals?cardId={card}");
+        AssertOutflow(byCard, total: 4000m, atm: 0m, transfer: 4000m, transferCount: 2);
+        var items = byCard.RootElement.GetProperty("items").EnumerateArray()
+            .ToDictionary(item => item.GetProperty("id").GetInt32());
+        using var unlinkedDetail = await app.GetJsonAsync($"/api/withdrawals/{unlinkedId}");
+        using var linkedDetail = await app.GetJsonAsync($"/api/withdrawals/{linkedId}");
+        foreach (var unlinked in new[] { items[unlinkedId], unlinkedDetail.RootElement })
+        {
+            Assert.Equal(0, unlinked.GetProperty("payments").GetArrayLength());
+            Assert.Equal(JsonValueKind.Null, unlinked.GetProperty("selectedTotal").ValueKind);
+            Assert.Equal(card, unlinked.GetProperty("card").GetProperty("id").GetInt32());
+        }
+        foreach (var linked in new[] { items[linkedId], linkedDetail.RootElement })
+        {
+            var payment = Assert.Single(linked.GetProperty("payments").EnumerateArray());
+            Assert.Equal(linkedPayments[0], payment.GetProperty("installmentPaymentId").GetInt32());
+        }
+
+        var backfilled = await app.SeedInstallmentAsync(card, [(3000m, "2026-07-15")]);
+        Assert.Equal(4000m, await app.GetConsumptionAsync());
+        Assert.False((await app.GetPaymentAsync(backfilled[0])).IsPaid);
+        using var final = await app.GetJsonAsync("/api/withdrawals?page=1&pageSize=1");
+        AssertOutflow(final, total: 4450m, atm: 400m, transfer: 4050m, transferCount: 3);
+    }
+
     // ---------- 測試輔助 ----------
+
+    /// <summary>核對列表摘要的總流出、ATM 與網路匯款分型合計。</summary>
+    private static void AssertOutflow(JsonDocument list, decimal total, decimal atm, decimal transfer, int transferCount)
+    {
+        var summary = list.RootElement.GetProperty("summary");
+        Assert.Equal(total, summary.GetProperty("totalAmount").GetDecimal());
+        Assert.Equal(atm, summary.GetProperty("atmAmount").GetDecimal());
+        Assert.Equal(transfer, summary.GetProperty("cardTransferAmount").GetDecimal());
+        Assert.Equal(transferCount, summary.GetProperty("cardTransferCount").GetInt32());
+    }
 
     /// <summary>建立 ATM 建立 payload。</summary>
     private static object Atm(int accountId, decimal amount, decimal? confirmedResultingBalance = null)
@@ -761,6 +1009,24 @@ public sealed class WithdrawalCommandContractTests
             confirmedResultingBalance,
         };
 
+    /// <summary>建立明確不關聯期款的匯款 payload；刻意不帶勾選合計與差額確認。</summary>
+    private static object UnlinkedTransfer(
+        int accountId,
+        int cardId,
+        decimal amount,
+        decimal? confirmedResultingBalance = null)
+        => new
+        {
+            kind = "CardTransfer",
+            amount,
+            date = "2026-07-10",
+            bankAccountId = accountId,
+            cardId,
+            dueMonth = "2026-07",
+            installmentPaymentIds = Array.Empty<int>(),
+            confirmedResultingBalance,
+        };
+
     /// <summary>建立銀行帳戶編輯表單 payload。</summary>
     private static object AccountForm(decimal balance, DateTime updatedAt)
         => new
@@ -796,7 +1062,7 @@ public sealed class WithdrawalCommandContractTests
         return document;
     }
 
-    /// <summary>建立含提款、分期、交易、帳戶與卡片端點的隔離 SQLite 測試 host。</summary>
+    /// <summary>建立含提款、分期、交易、帳戶、卡片與消費查詢端點的隔離 SQLite 測試 host。</summary>
     private static async Task<TestApp> CreateAppAsync()
     {
         var connectionString = $"Data Source=withdrawal-test-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
@@ -814,6 +1080,7 @@ public sealed class WithdrawalCommandContractTests
         builder.Services.AddScoped<InstallmentCommandService>();
         builder.Services.AddScoped<WithdrawalCommandService>();
         builder.Services.AddScoped<TransactionDefaultsService>();
+        builder.Services.AddScoped<ConsumptionQueryService>();
         builder.Services.ConfigureHttpJsonOptions(options =>
         {
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
@@ -825,6 +1092,7 @@ public sealed class WithdrawalCommandContractTests
         app.MapTransactionEndpoints();
         app.MapBankAccountEndpoints();
         app.MapCreditCardEndpoints();
+        app.MapConsumptionEndpoints();
         using (var scope = app.Services.CreateScope())
             await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
         await app.StartAsync();
@@ -873,6 +1141,30 @@ public sealed class WithdrawalCommandContractTests
             await AssertStatusAsync(HttpStatusCode.Created, response);
             using var body = await ReadJsonAsync(response);
             return body.RootElement.GetProperty("id").GetInt32();
+        }
+
+        /// <summary>經 API 建立未關聯期款的匯款並回傳識別碼。</summary>
+        public async Task<int> CreateUnlinkedTransferAsync(int accountId, int cardId, decimal amount)
+        {
+            var response = await PostAsync(UnlinkedTransfer(accountId, cardId, amount));
+            await AssertStatusAsync(HttpStatusCode.Created, response);
+            using var body = await ReadJsonAsync(response);
+            return body.RootElement.GetProperty("id").GetInt32();
+        }
+
+        /// <summary>讀取成功的 GET 回應 JSON。</summary>
+        public async Task<JsonDocument> GetJsonAsync(string path)
+        {
+            var response = await Client.GetAsync(path);
+            await AssertStatusAsync(HttpStatusCode.OK, response);
+            return await ReadJsonAsync(response);
+        }
+
+        /// <summary>讀取涵蓋刷卡日與匯款日的消費總額。</summary>
+        public async Task<decimal> GetConsumptionAsync()
+        {
+            using var body = await GetJsonAsync("/api/consumption?startDate=2026-06-01&endDate=2026-07-31");
+            return body.RootElement.GetProperty("summary").GetProperty("totalAmount").GetDecimal();
         }
 
         /// <summary>直接建立銀行帳戶。</summary>

@@ -112,6 +112,18 @@ function createWithdrawalResponse(
   }
 }
 
+const unlinkedTransfer = createWithdrawal({
+  id: 10,
+  kind: 'CardTransfer',
+  amount: 3000,
+  date: '2026-08-02',
+  cardId: 5,
+  card: { id: 5, bankName: '卡銀行', lastFourDigits: '5555' },
+  dueMonth: '2026-08',
+})
+
+const noUnpaidItems = { cardId: 5, dueMonth: '2026-08', count: 0, totalAmount: 0, items: [] }
+
 const unpaidItems = {
   cardId: 5,
   dueMonth: '2026-08',
@@ -181,6 +193,38 @@ async function fillAtm(wrapper: Wrapper, amount: string, accountId = '1'): Promi
   const dialog = formDialog(wrapper)
   await dialog.get('#withdrawal-bank-account').setValue(accountId)
   await dialog.get('#withdrawal-amount').setValue(amount)
+}
+
+// 切換為網路匯款並選定 TWD 帳戶、卡片與截止月份，觸發期款查詢。
+async function fillTransfer(wrapper: Wrapper, dueMonth = '2026-08'): Promise<void> {
+  const dialog = formDialog(wrapper)
+  await dialog.get('input[type="radio"][value="CardTransfer"]').setValue(true)
+  await dialog.get('#withdrawal-bank-account').setValue('1')
+  await dialog.get('#withdrawal-card').setValue('5')
+  await dialog.get('#withdrawal-due-month').setValue(dueMonth)
+  await flushPromises()
+}
+
+// 讀取表單目前的實付金額。
+function amountValue(wrapper: Wrapper): string {
+  return (formDialog(wrapper).get('#withdrawal-amount').element as HTMLInputElement).value
+}
+
+// 送出表單並等待命令處理完成。
+async function submitForm(wrapper: Wrapper): Promise<void> {
+  await formDialog(wrapper).get('form').trigger('submit')
+  await flushPromises()
+}
+
+// 建立後端要求確認負餘額的錯誤。
+function overdraftError(resultingBalance: number): ApiError {
+  return new ApiError({
+    status: 409,
+    code: 'confirmation_required',
+    title: 'Financial command conflict',
+    detail: '請確認扣款影響後再送出',
+    details: { currentBalance: 1000, resultingBalance, currencyCode: 'TWD', requiresBalanceConfirmation: true, requiresDifferenceConfirmation: false },
+  })
 }
 
 describe('withdrawal query reliability', () => {
@@ -507,5 +551,295 @@ describe('withdrawal query reliability', () => {
     expect(toast.error).not.toHaveBeenCalledWith('刪除失敗')
     expect(wrapper.text()).toContain('測試提款')
     expect(wrapper.text()).toContain('資料可能已過期')
+  })
+})
+
+describe('unlinked card payments', () => {
+  afterEach(() => {
+    for (const wrapper of mounted.splice(0)) wrapper.unmount()
+    vi.restoreAllMocks()
+  })
+
+  it('records only the actual payment when the card month has no unpaid payments', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create').mockResolvedValue(unlinkedTransfer)
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+
+    expect(formDialog(wrapper).text()).toContain('此卡此月份沒有未繳期款，可直接輸入實付金額記錄繳款。')
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await formDialog(wrapper).get('#withdrawal-date').setValue('2026-08-02')
+    expect(formDialog(wrapper).text()).not.toContain('差額')
+    await submitForm(wrapper)
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create.mock.calls[0]![0]).toEqual({
+      kind: 'CardTransfer',
+      amount: 3000,
+      date: '2026-08-02',
+      bankAccountId: 1,
+      description: null,
+      cardId: 5,
+      dueMonth: '2026-08',
+      installmentPaymentIds: [],
+    })
+    expect(toast.success).toHaveBeenCalledWith('匯款已建立')
+  })
+
+  it('clears the prefilled total when the last payment is deselected and warns that payments stay unpaid', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(unpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create').mockResolvedValue(unlinkedTransfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    expect(amountValue(wrapper)).toBe('7090')
+    expect(formDialog(wrapper).text()).not.toContain('期款維持未繳')
+
+    await formDialog(wrapper).findAll('fieldset input[type="checkbox"]')[0]!.setValue(false)
+
+    expect(amountValue(wrapper)).toBe('')
+    expect(formDialog(wrapper).text()).toContain('期款維持未繳')
+    expect(formDialog(wrapper).text()).not.toContain('差額')
+    await submitForm(wrapper)
+    expect(create).not.toHaveBeenCalled()
+
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(wrapper)
+    const request = create.mock.calls[0]![0]
+    expect(request).toMatchObject({ amount: 3000, installmentPaymentIds: [] })
+    expect(request).not.toHaveProperty('expectedSelectedTotal')
+    expect(request).not.toHaveProperty('confirmedDifference')
+  })
+
+  it('keeps a manually entered amount after every payment is deselected', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(unpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create').mockResolvedValue(unlinkedTransfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    const boxes = formDialog(wrapper).findAll('fieldset input[type="checkbox"]')
+    await boxes[1]!.setValue(false)
+    await boxes[2]!.setValue(false)
+    expect(amountValue(wrapper)).toBe('3000')
+    await submitForm(wrapper)
+
+    expect(create.mock.calls[0]![0]).toMatchObject({ amount: 3000, installmentPaymentIds: [] })
+  })
+
+  it('blocks submission until the current card month loads and ignores a late response of the previous month', async () => {
+    mockLists()
+    const august = deferred<typeof unpaidItems>()
+    const september = deferred<typeof noUnpaidItems>()
+    vi.spyOn(api.installments, 'unpaidItems').mockImplementation(({ dueMonth }) =>
+      dueMonth === '2026-08' ? august.promise : september.promise)
+    const create = vi.spyOn(api.withdrawals, 'create').mockResolvedValue(unlinkedTransfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(wrapper)
+    expect(create).not.toHaveBeenCalled()
+
+    await formDialog(wrapper).get('#withdrawal-due-month').setValue('2026-09')
+    august.resolve(unpaidItems)
+    await flushPromises()
+    expect(formDialog(wrapper).text()).not.toContain('機票')
+    expect(formDialog(wrapper).text()).not.toContain('沒有未繳期款')
+    await submitForm(wrapper)
+    expect(create).not.toHaveBeenCalled()
+
+    september.resolve({ ...noUnpaidItems, dueMonth: '2026-09' })
+    await flushPromises()
+    await submitForm(wrapper)
+    expect(create.mock.calls[0]![0]).toMatchObject({ dueMonth: '2026-09', amount: 3000, installmentPaymentIds: [] })
+  })
+
+  it('drops the previous selection and prefilled total when the card is cleared while loading', async () => {
+    mockLists()
+    const pending = deferred<typeof unpaidItems>()
+    vi.spyOn(api.installments, 'unpaidItems')
+      .mockResolvedValueOnce(unpaidItems)
+      .mockReturnValueOnce(pending.promise)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    expect(amountValue(wrapper)).toBe('7090')
+
+    await formDialog(wrapper).get('#withdrawal-due-month').setValue('2026-09')
+    expect(amountValue(wrapper)).toBe('')
+    await formDialog(wrapper).get('#withdrawal-card').setValue('')
+    pending.resolve(unpaidItems)
+    await flushPromises()
+
+    expect(formDialog(wrapper).text()).not.toContain('機票')
+    expect(formDialog(wrapper).text()).not.toContain('載入應繳期款中')
+    expect(amountValue(wrapper)).toBe('')
+  })
+
+  it('treats a failed lookup as unknown, blocks submission and preselects payments after a retry', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems')
+      .mockRejectedValueOnce(new ApiError({ status: 503, title: 'Unavailable', detail: null }))
+      .mockResolvedValueOnce(unpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create').mockResolvedValue(transfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('7090')
+
+    expect(formDialog(wrapper).text()).not.toContain('沒有未繳期款')
+    await submitForm(wrapper)
+    expect(create).not.toHaveBeenCalled()
+
+    await formDialog(wrapper).findAll('button').find(button => button.text() === '重試')!.trigger('click')
+    await flushPromises()
+    await submitForm(wrapper)
+    expect(create.mock.calls[0]![0]).toMatchObject({ amount: 7090, installmentPaymentIds: [81, 82], expectedSelectedTotal: 7090 })
+  })
+
+  it('never turns a rejected selection into an unlinked payment without a new amount', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems')
+      .mockResolvedValueOnce(unpaidItems)
+      .mockResolvedValueOnce(noUnpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create')
+      .mockRejectedValue(new ApiError({ status: 409, code: 'selection_changed', title: 'Conflict', detail: '部分期款已繳，請重新核對' }))
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('7000')
+
+    await submitForm(wrapper)
+    await submitForm(wrapper)
+
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(amountValue(wrapper)).toBe('')
+  })
+
+  it('discards the pending confirmation once the amount changes', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create')
+      .mockRejectedValueOnce(overdraftError(-2000))
+      .mockResolvedValueOnce(unlinkedTransfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(wrapper)
+    expect(wrapper.text()).toContain('確認扣款影響')
+    expect(wrapper.text()).not.toContain('實付與勾選合計差額')
+
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('500')
+    expect(wrapper.text()).not.toContain('確認扣款影響')
+    await submitForm(wrapper)
+
+    expect(create.mock.calls[1]![0]).toMatchObject({ amount: 500 })
+    expect(create.mock.calls[1]![0]).not.toHaveProperty('confirmedResultingBalance')
+  })
+
+  it('retries an uncertain confirmed payment with the frozen content and key', async () => {
+    mockLists()
+    vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(noUnpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create')
+      .mockRejectedValueOnce(overdraftError(-2000))
+      .mockRejectedValueOnce(new ApiError({ status: null, title: 'Network error', detail: null }))
+      .mockResolvedValueOnce(unlinkedTransfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    await formDialog(wrapper).get('#withdrawal-amount').setValue('3000')
+    await submitForm(wrapper)
+    await wrapper.findAll('button').find(button => button.text() === '確認並送出')!.trigger('click')
+    await flushPromises()
+    expect(formDialog(wrapper).text()).toContain('無法確認上一次送出是否完成')
+    await submitForm(wrapper)
+
+    expect(create).toHaveBeenCalledTimes(3)
+    expect(create.mock.calls[1]![0]).toMatchObject({ confirmedResultingBalance: -2000, installmentPaymentIds: [] })
+    expect(create.mock.calls[2]).toEqual(create.mock.calls[1])
+  })
+
+  it('locks the selection of an uncertain linked payment so it cannot be rebuilt as unlinked', async () => {
+    mockLists()
+    const lookup = vi.spyOn(api.installments, 'unpaidItems').mockResolvedValue(unpaidItems)
+    const create = vi.spyOn(api.withdrawals, 'create')
+      .mockRejectedValueOnce(new ApiError({ status: null, title: 'Network error', detail: null }))
+      .mockResolvedValueOnce(transfer)
+    const { wrapper } = mountPage()
+    await flushPromises()
+    await openCreate(wrapper)
+    await fillTransfer(wrapper)
+    const lookups = lookup.mock.calls.length
+    await submitForm(wrapper)
+
+    const dialog = formDialog(wrapper)
+    for (const control of [
+      dialog.get('#withdrawal-card'),
+      dialog.get('#withdrawal-due-month'),
+      ...dialog.findAll('input[type="radio"]'),
+      ...dialog.findAll('fieldset input[type="checkbox"]'),
+    ]) expect(control.attributes('disabled')).toBeDefined()
+    await submitForm(wrapper)
+
+    expect(lookup).toHaveBeenCalledTimes(lookups)
+    expect(create.mock.calls[1]).toEqual(create.mock.calls[0])
+    expect(create.mock.calls[1]![0]).toMatchObject({ installmentPaymentIds: [81, 82], expectedSelectedTotal: 7090 })
+  })
+
+  it('marks unlinked transfers in the list and detail without totals, difference or overpayment hints', async () => {
+    mockLists([unlinkedTransfer, transfer, createWithdrawal()])
+    const { wrapper } = mountPage()
+    await flushPromises()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows[0]!.text()).toContain('未關聯期款')
+    expect(rows[0]!.text()).toContain('卡銀行 (5555)')
+    expect(rows[1]!.text()).not.toContain('未關聯期款')
+    expect(rows[2]!.text()).not.toContain('未關聯期款')
+
+    await wrapper.get('button[aria-label="查看匯款明細 2026-08-02"]').trigger('click')
+    const detail = wrapper.findAll('[role="dialog"]').find(dialog => dialog.text().includes('匯款明細'))!
+    expect(detail.text()).toContain('未關聯期款')
+    expect(detail.text()).toContain('卡銀行 (5555)')
+    expect(detail.text()).toContain('2026-08')
+    expect(detail.text()).toContain('NT$ 3,000')
+    expect(detail.text()).not.toContain('勾選合計')
+    expect(detail.text()).not.toContain('差額')
+    expect(detail.text()).not.toContain('多繳')
+  })
+
+  it('discloses that deleting an unlinked transfer refunds the account without touching payments', async () => {
+    mockLists([unlinkedTransfer])
+    const remove = vi.spyOn(api.withdrawals, 'delete').mockResolvedValue(undefined)
+    const { wrapper, toast } = mountPage()
+    await flushPromises()
+
+    await wrapper.get('button[aria-label="刪除 網路匯款 2026-08-02"]').trigger('click')
+    const description = wrapper.findComponent(ConfirmDialog).props('description') as string
+    expect(description).toContain('測試銀行 將加回 NT$ 3,000')
+    expect(description).toContain('不影響任何期款')
+    expect(description).not.toContain('恢復未繳')
+    expect(description).not.toContain('合計')
+    wrapper.findComponent(ConfirmDialog).vm.$emit('confirm')
+    await flushPromises()
+
+    expect(remove).toHaveBeenCalledWith(10)
+    expect(toast.success).toHaveBeenCalledWith('匯款已刪除')
   })
 })
