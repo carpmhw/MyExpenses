@@ -4,6 +4,7 @@ import { api, configureApiSession } from '../api'
 import { clearQueryHistory } from './useRouteQueryState'
 import { clearPrivacyMode } from './usePrivacyMode'
 import { clearQuickEntryIntents } from './useQuickEntry'
+import { clearCardTransferCommand } from './useCardTransferCommand'
 
 export type AuthState = 'unknown' | 'authenticated' | 'guest'
 
@@ -32,6 +33,7 @@ function clearLocalSession(): void {
   clearQueryHistory()
   clearPrivacyMode()
   clearQuickEntryIntents()
+  clearCardTransferCommand()
 }
 
 // Expires only the session represented by the token that initiated the failing request.

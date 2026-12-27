@@ -120,6 +120,50 @@ public sealed class WithdrawalCommandRollbackTests
         });
     }
 
+    /// <summary>驗證未關聯匯款在保存紀錄或回執任一步失敗時不扣款也不留回執，同鍵重試只落帳一次。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CreateUnlinkedTransfer_MidWriteFailure_RollsBackAndAllowsRetry(int failingSave)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SeedPaymentsAsync(3000m);
+        var key = Guid.NewGuid().ToString();
+        fixture.Db.FailOnSaveNumber(failingSave);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.CreateAsync(fixture.UnlinkedTransfer(3000m), key));
+
+        fixture.Db.DisableFailure();
+        fixture.Db.ChangeTracker.Clear();
+        Assert.Equal(10000m, await fixture.BalanceAsync(fixture.AccountId));
+        Assert.Equal(0, await fixture.Db.Withdrawals.CountAsync());
+        Assert.Equal(0, await fixture.Db.IdempotencyRecords.CountAsync());
+
+        var retried = await fixture.Service.CreateAsync(fixture.UnlinkedTransfer(3000m), key);
+        var replayed = await fixture.Service.CreateAsync(fixture.UnlinkedTransfer(3000m), key);
+
+        Assert.False(retried.Replayed);
+        Assert.True(replayed.Replayed);
+        Assert.Equal(7000m, await fixture.BalanceAsync(fixture.AccountId));
+        Assert.False((await fixture.Db.InstallmentPayments.AsNoTracking().SingleAsync()).IsPaid);
+    }
+
+    /// <summary>驗證刪除未關聯匯款在移除紀錄時失敗，已加回的退款一併回復且紀錄仍在。</summary>
+    [Fact]
+    public async Task DeleteUnlinkedTransfer_Failure_RollsBackRefund()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var created = await fixture.Service.CreateAsync(fixture.UnlinkedTransfer(3000m), Guid.NewGuid().ToString());
+        fixture.Db.FailOnSaveNumber(2);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.DeleteAsync(created.Withdrawal.Id));
+
+        fixture.Db.DisableFailure();
+        Assert.Equal(7000m, await fixture.BalanceAsync(fixture.AccountId));
+        Assert.Equal(1, await fixture.Db.Withdrawals.CountAsync());
+    }
+
     /// <summary>驗證兩個獨立連線同時以不同匯款搶同一期款時最多一筆成功，帳戶只扣一次且無部分結清。</summary>
     [Fact]
     public async Task ConcurrentTransfers_ForSamePayment_SettleAtMostOnce()
@@ -288,6 +332,19 @@ public sealed class WithdrawalCommandRollbackTests
                 DueMonth = "2026-07",
                 InstallmentPaymentIds = [.. paymentIds],
                 ExpectedSelectedTotal = total,
+            };
+
+        /// <summary>建立明確不關聯期款的匯款命令。</summary>
+        public CreateWithdrawalRequest UnlinkedTransfer(decimal amount)
+            => new()
+            {
+                Kind = WithdrawalKind.CardTransfer,
+                Amount = amount,
+                Date = new DateOnly(2026, 7, 10),
+                BankAccountId = AccountId,
+                CardId = CardId,
+                DueMonth = "2026-07",
+                InstallmentPaymentIds = [],
             };
 
         /// <summary>以不追蹤查詢讀取帳戶餘額。</summary>

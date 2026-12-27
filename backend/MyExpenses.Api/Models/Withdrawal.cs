@@ -23,11 +23,11 @@ public class Withdrawal
     public string? AppliedCurrencyCode { get; set; }
     /// <summary>網路匯款繳納的信用卡；ATM 一律為 null。</summary>
     public int? CardId { get; set; }
-    /// <summary>網路匯款結清的截止年月（yyyy-MM）。</summary>
+    /// <summary>網路匯款繳納的截止年月（yyyy-MM）。</summary>
     public string? DueMonth { get; set; }
-    /// <summary>以伺服器重讀期款金額計算的勾選合計。</summary>
+    /// <summary>以伺服器重讀期款金額計算的勾選合計；ATM 與未關聯期款的匯款為 null。</summary>
     public decimal? SelectedTotal { get; set; }
-    /// <summary>有號差額：實付減勾選合計，負數為少繳（如回饋折抵），正數為多繳。</summary>
+    /// <summary>有號差額：實付減勾選合計，負數為少繳（如回饋折抵），正數為多繳；無勾選合計時為 null。</summary>
     public decimal? Difference { get; set; }
 
     public BankAccount BankAccount { get; set; } = null!;
