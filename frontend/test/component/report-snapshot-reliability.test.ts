@@ -69,6 +69,7 @@ function createEmptyRiskReport(): StockMarketRiskReport {
 
 describe('report and snapshot query ownership', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -178,6 +179,9 @@ describe('report and snapshot query ownership', () => {
   })
 
   it('clears the previous trend period when the new period fails', async () => {
+    // 預設迄日取自目前年度；固定日期，避免跨年後填入的起日超過一年上限而不觸發查詢。
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-08-02T04:00:00Z'))
     const trend = vi.spyOn(api.reports, 'incomeExpenseTrend')
       .mockResolvedValueOnce([{ month: '2026-08', income: 100, expense: 20 }])
       .mockRejectedValueOnce(new Error('new period failed'))
