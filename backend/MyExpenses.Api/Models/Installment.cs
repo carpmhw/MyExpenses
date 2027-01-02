@@ -15,6 +15,9 @@ public class Installment
     public int? CardId { get; set; }
     /// <summary>刷卡消費的支出類別；歷史資料為 null 代表未分類，不由描述或舊普通交易推斷。</summary>
     public int? CategoryId { get; set; }
+    /// <summary>列表與明細沿用刷卡寫入回應的分類名稱，未分類時為 null。</summary>
+    [NotMapped]
+    public string? CategoryName => Category?.Name;
     public decimal TotalAmount { get; set; }
     public int Periods { get; set; }
     public decimal PerPeriod { get; set; }

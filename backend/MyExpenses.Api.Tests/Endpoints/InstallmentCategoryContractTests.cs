@@ -93,8 +93,10 @@ public class InstallmentCategoryContractTests
         using var detail = JsonDocument.Parse(await app.Client.GetStringAsync($"/api/installments/{id}"));
         Assert.Equal(app.MealId, detail.RootElement.GetProperty("categoryId").GetInt32());
         Assert.Equal("飲食", detail.RootElement.GetProperty("category").GetProperty("name").GetString());
+        Assert.Equal("飲食", detail.RootElement.GetProperty("categoryName").GetString());
         using var list = JsonDocument.Parse(await app.Client.GetStringAsync("/api/installments"));
         Assert.Equal(app.MealId, list.RootElement.GetProperty("items")[0].GetProperty("categoryId").GetInt32());
+        Assert.Equal("飲食", list.RootElement.GetProperty("items")[0].GetProperty("categoryName").GetString());
     }
 
     /// <summary>驗證收入或不存在的類別回 400，且不建立刷卡、期款或收據。</summary>
@@ -158,10 +160,14 @@ public class InstallmentCategoryContractTests
         }
         Assert.Equal(before, await app.ReadProtectedStateAsync(seeded.InstallmentId, seeded.TransactionId));
         Assert.Equal(app.MealId, (await app.ReadInstallmentAsync()).CategoryId);
+        using var categorized = JsonDocument.Parse(await app.Client.GetStringAsync("/api/installments"));
+        Assert.Equal("飲食", categorized.RootElement.GetProperty("items")[0].GetProperty("categoryName").GetString());
 
         var clear = await app.Client.PutAsJsonAsync($"/api/installments/{seeded.InstallmentId}/category", new { categoryId = (int?)null });
         Assert.Equal(HttpStatusCode.OK, clear.StatusCode);
         Assert.Null((await app.ReadInstallmentAsync()).CategoryId);
+        using var cleared = JsonDocument.Parse(await app.Client.GetStringAsync("/api/installments"));
+        Assert.Equal(JsonValueKind.Null, cleared.RootElement.GetProperty("items")[0].GetProperty("categoryName").ValueKind);
         Assert.Equal(before, await app.ReadProtectedStateAsync(seeded.InstallmentId, seeded.TransactionId));
     }
 
